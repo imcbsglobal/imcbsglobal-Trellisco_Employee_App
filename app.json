@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "TaskHRMSPro",
+    "name": "TrellisCo",
     "slug": "TaskHRMSPro",
-    "version": "1.0.0",
+    "version": "3.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./app_icon/android/playstore-icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
@@ -18,21 +18,23 @@
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
           "NSExceptionDomains": {
-            "hrms.imcbs.com": {
+            "trellisco.in": {
               "NSExceptionAllowsInsecureHTTPLoads": true,
               "NSIncludesSubdomains": true,
               "NSExceptionMinimumTLSVersion": "TLSv1.0",
               "NSThirdPartyExceptionAllowsInsecureHTTPLoads": true
             }
           }
-        }
-      }
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "bundleIdentifier": "com.trellisco.app"
     },
     "android": {
-      "package": "com.imcbllp.taskhrmpro",
-      "versionCode": 1,
+      "package": "com.trellisco.app",
+      "versionCode": 3,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/Trellisco-splash.png",
+        "foregroundImage": "./app_icon/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
@@ -41,14 +43,24 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
-    "extra": {
-      "eas": {
-        "projectId": "96404a58-6410-46ed-adec-899840cf52fc"
-      }
-    },
     "plugins": [
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
-    ]
+      "@react-native-community/datetimepicker",
+      "expo-notifications",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesFirebaseMessaging": true,
+            "googleServicesFile": "./google-services.json"
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "38387079-233f-4b89-95ba-8b3682d7ebc3"
+      }
+    }
   }
 }

@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Location from 'expo-location';
+import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import {
   Image,
   View,
@@ -13,36 +15,44 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  FlatList,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path, Circle, Rect, Line, LinearGradient, Defs, Stop } from 'react-native-svg';
-import RequestScreen from './requestscreen';
+import Svg, { Path, Circle, Rect, Defs, LinearGradient as SvgGradient, Stop, G } from 'react-native-svg';
+import { LinearGradient } from 'expo-linear-gradient';
+import RequestScreen, { AttendanceCalendarModal } from './requestscreen';
 import ProfileScreen from './profilescreen';
-import { Auth } from '../utils/auth';
+import CalendarScreen from './calendarscreen';
+import ReportScreen from './reportscreen';
+import OnboardingTour from './onboardingTour';
+import { Auth, fetchWithAuth } from '../utils/auth';
+import { License } from '../utils/license';
+import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
+import * as Notifications from 'expo-notifications';
 
-// ── API ──────────────────────────────────────────────────────
-const BASE_URL = 'https://hrms.imcbs.com/api';
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
-const authHeaders = () => {
-  const token = Auth.getAccessToken();
-  return {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-};
+const BASE_URL = 'https://trellisco.in/api';
+
 const { width } = Dimensions.get('window');
 
-// ── Format ISO timestamp → "HH:MM AM/PM" ─────────────────────
 const formatTimeFromISO = (iso: string | null | undefined): string | null => {
   if (!iso) return null;
   try {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return null;
     return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 };
 
 type TodayAttendance = {
@@ -52,1009 +62,2397 @@ type TodayAttendance = {
   hasCheckedOut: boolean;
 };
 
+const fetchAttendanceByDate = async (year: number, month: number, day: number): Promise<TodayAttendance | null> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
+    if (!res || !res.ok) return null;
+    const data = await res.json();
+    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    const rec = list.find((item: any) => {
+      if (!item.date) return false;
+      const d = new Date(item.date);
+      return d.getDate() === day && d.getMonth() === month && d.getFullYear() === year;
+    });
+    if (!rec) return null;
+    const hasOut = rec.has_checked_out === true || !!rec.check_out_time_formatted || !!rec.check_out_formatted || !!rec.check_out_time || !!rec.check_out;
+    return {
+      inTime: rec.check_in_time_formatted ?? rec.check_in_formatted ?? formatTimeFromISO(rec.check_in_time) ?? formatTimeFromISO(rec.check_in) ?? null,
+      outTime: hasOut ? (rec.check_out_time_formatted ?? rec.check_out_formatted ?? formatTimeFromISO(rec.check_out_time) ?? formatTimeFromISO(rec.check_out) ?? null) : null,
+      hasCheckedIn: rec.has_checked_in === true || rec.status === 'present' || rec.is_present === true || !!rec.check_in_time_formatted || !!rec.check_in_time,
+      hasCheckedOut: hasOut,
+    };
+  } catch { return null; }
+};
+
 const fetchTodayAttendance = async (): Promise<TodayAttendance | null> => {
   try {
-    const res = await fetch(`${BASE_URL}/attendance/today/`, {
-      method: 'GET',
-      headers: authHeaders(),
-    });
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/today/`, { method: 'GET' });
+    if (!res) return null;
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) return null;
-
     const rec = (data.has_checked_in !== undefined)
-      ? data
-      : (data.attendance ?? (Array.isArray(data) ? data[0] : data));
+      ? data : (data.attendance ?? (Array.isArray(data) ? data[0] : data));
     if (!rec) return null;
-
     const hasCheckedIn: boolean  = rec.has_checked_in  === true;
     const hasCheckedOut: boolean = rec.has_checked_out === true;
-
     const inTime: string | null =
-      rec.check_in_time_formatted ??
-      rec.check_in_formatted ??
-      formatTimeFromISO(rec.check_in_time) ??
-      formatTimeFromISO(rec.check_in) ??
-      null;
-
+      rec.check_in_time_formatted ?? rec.check_in_formatted ??
+      formatTimeFromISO(rec.check_in_time) ?? formatTimeFromISO(rec.check_in) ?? null;
     const outTime: string | null =
-      rec.check_out_time_formatted ??
-      rec.check_out_formatted ??
-      formatTimeFromISO(rec.check_out_time) ??
-      formatTimeFromISO(rec.check_out) ??
-      null;
-
+      rec.check_out_time_formatted ?? rec.check_out_formatted ??
+      formatTimeFromISO(rec.check_out_time) ?? formatTimeFromISO(rec.check_out) ?? null;
     return { inTime, outTime, hasCheckedIn, hasCheckedOut };
-  } catch (e: any) {
-    return null;
-  }
+  } catch { return null; }
 };
 
-// ── Brand Tokens ─────────────────────────────────────────────
-const C = Platform.select({
-  ios: {
-    black:      '#0A0A0A',
-    charcoal:   '#1A1A1A',
-    graphite:   '#2C2C2C',
-    midGray:    '#6B6B6B',
-    softGray:   '#ADADAD',
-    mist:       '#E8E8E8',
-    offWhite:   '#F5F5F5',
-    white:      '#FFFFFF',
-    blue:       '#1B4FD8',
-    blueLight:  '#3B82F6',
-    blueBg:     '#EBF1FD',
-    blueDark:   '#0F2FA8',
-    green:      '#16A34A',
-    greenBg:    '#DCFCE7',
-    red:        '#DC2626',
-    redBg:      '#FEE2E2',
-    amber:      '#D97706',
-    amberBg:    '#FEF3C7',
-  },
-  android: {
-    black:      '#000000',
-    charcoal:   '#212121',
-    graphite:   '#424242',
-    midGray:    '#757575',
-    softGray:   '#BDBDBD',
-    mist:       '#E0E0E0',
-    offWhite:   '#F5F5F5',
-    white:      '#FFFFFF',
-    blue:       '#1976D2',
-    blueLight:  '#42A5F5',
-    blueBg:     '#E3F2FD',
-    blueDark:   '#1565C0',
-    green:      '#388E3C',
-    greenBg:    '#E8F5E8',
-    red:        '#D32F2F',
-    redBg:      '#FFEBEE',
-    amber:      '#F57C00',
-    amberBg:    '#FFF8E1',
-  },
-  default: {
-    black:      '#0A0A0A',
-    charcoal:   '#1A1A1A',
-    graphite:   '#2C2C2C',
-    midGray:    '#6B6B6B',
-    softGray:   '#ADADAD',
-    mist:       '#E8E8E8',
-    offWhite:   '#F5F5F5',
-    white:      '#FFFFFF',
-    blue:       '#1B4FD8',
-    blueLight:  '#3B82F6',
-    blueBg:     '#EBF1FD',
-    blueDark:   '#0F2FA8',
-    green:      '#16A34A',
-    greenBg:    '#DCFCE7',
-    red:        '#DC2626',
-    redBg:      '#FEE2E2',
-    amber:      '#D97706',
-    amberBg:    '#FEF3C7',
-  },
-});
+const fetchBreakStatus = async (): Promise<boolean> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/breaks/status/`, {
+      method: 'GET',
+    });
+    if (!res || !res.ok) {
+      const res2 = await fetchWithAuth(`${BASE_URL}/attendance/today/`, {
+        method: 'GET',
+      });
+      if (!res2) return false;
+      const data2 = await res2.json().catch(() => null);
+      if (!data2) return false;
+      const rec = data2.attendance ?? (Array.isArray(data2) ? data2[0] : data2);
+      return rec?.on_break === true || rec?.is_on_break === true || false;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data) return false;
+    return data.on_break === true || data.is_on_break === true ||
+           data.status === 'on_break' || data.active === true || false;
+  } catch { return false; }
+};
 
-// ── Greeting helper ───────────────────────────────────────────
-const getGreeting = (): string => {
+const fetchBreaksToday = async (): Promise<BreakRecord[]> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/breaks/today/`, { method: 'GET' });
+    if (!res || !res.ok) return [];
+    const data = await res.json().catch(() => []);
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.results)) return data.results;
+    if (Array.isArray(data.breaks)) return data.breaks;
+    return [];
+  } catch { return []; }
+};
+
+type RequestCounts = { total: number; approved: number; deny: number; pending: number };
+
+const fetchRequestStats = async (): Promise<RequestCounts> => {
+  try {
+    const [leaveRes, lateRes, earlyRes] = await Promise.all([
+      fetchWithAuth(`${BASE_URL}/attendance/leave-requests/`),
+      fetchWithAuth(`${BASE_URL}/attendance/late-arrival-requests/`),
+      fetchWithAuth(`${BASE_URL}/attendance/early-departure-requests/`),
+    ]);
+    const toArr = async (r: Response | null): Promise<any[]> => {
+      if (!r || !r.ok) return [];
+      const d = await r.json().catch(() => []);
+      if (Array.isArray(d)) return d;
+      if (Array.isArray(d.results)) return d.results;
+      if (Array.isArray(d.data)) return d.data;
+      if (Array.isArray(d.attendance)) return d.attendance;
+      return [];
+    };
+    const cap = (s: string) => s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : 'Pending';
+    const extractStatus = (item: any, type: string): string => {
+      if (type === 'Late') return cap(item.late_request_status ?? item.status ?? 'Pending');
+      if (type === 'Early') return cap(item.early_departure_status ?? item.status ?? 'Pending');
+      return cap(item.status ?? 'Pending');
+    };
+    const [leaves, lates, earlies] = await Promise.all([
+      toArr(leaveRes), toArr(lateRes), toArr(earlyRes),
+    ]);
+    const all = [
+      ...leaves.map((i: any) => extractStatus(i, 'Leave')),
+      ...lates.map((i: any) => extractStatus(i, 'Late')),
+      ...earlies.map((i: any) => extractStatus(i, 'Early')),
+    ];
+    return {
+      total: all.length,
+      approved: all.filter(s => s === 'Approved').length,
+      deny: all.filter(s => s === 'Rejected').length,
+      pending: all.filter(s => s === 'Pending').length,
+    };
+  } catch { return { total: 0, approved: 0, deny: 0, pending: 0 }; }
+};
+
+type MonthAttendanceStats = {
+  present: number;
+  half: number;
+  leave: number;
+  absent: number;
+  totalDays: number;
+  weekdays: number;
+};
+
+const fetchMonthAttendance = async (year: number, month: number): Promise<MonthAttendanceStats> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
+    if (!res || !res.ok) return { present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 };
+    const data = await res.json();
+    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    let present = 0, half = 0, leave = 0, absent = 0;
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    let weekdays = 0;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dow = new Date(year, month, d).getDay();
+      if (dow !== 0 && dow !== 6) weekdays++;
+    }
+    for (const rec of list) {
+      if (!rec.date) continue;
+      const d = new Date(rec.date);
+      if (d.getMonth() !== month || d.getFullYear() !== year) continue;
+      const status = rec.status ?? '';
+      if (status === 'present' || rec.is_present === true) present++;
+      else if (status === 'half_day' || rec.is_half_day === true) half++;
+      else if (status === 'on_leave' || rec.is_on_leave === true) leave++;
+      else if (status === 'absent' || rec.is_absent === true) absent++;
+      else if (status === 'late') present++;
+    }
+    return { present, half, leave, absent, totalDays: list.length, weekdays };
+  } catch { return { present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 }; }
+};
+
+type BreakRecord = {
+  id: number;
+  break_start: string | null;
+  break_end: string | null;
+  break_type: string;
+  duration: string | null;
+  status: string;
+  break_start_formatted?: string;
+  break_end_formatted?: string;
+  date?: string;
+};
+
+type Announcement = { title: string; content: string };
+
+type Holiday = {
+  date: string;
+  name: string;
+  description?: string;
+};
+
+const fetchUpcomingHolidays = async (): Promise<{ upcoming: Holiday[]; all: Holiday[] }> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/master/holidays/`);
+    if (!res || !res.ok) return { upcoming: [], all: [] };
+    const data = await res.json().catch(() => ({}));
+    const mapItem = (h: any) => ({
+      date: h.date ?? '',
+      name: h.name ?? h.title ?? h.holiday_name ?? '',
+      description: h.description ?? h.reason ?? '',
+    });
+    let raw: any[] = [];
+    if (Array.isArray(data)) raw = data;
+    else if (Array.isArray(data.results)) raw = data.results;
+    else if (Array.isArray(data.holidays)) raw = data.holidays;
+    const all = raw.map(mapItem);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const upcoming = all.filter((h: Holiday) => {
+      if (!h.date) return false;
+      return new Date(h.date) >= today;
+    });
+    return { upcoming, all };
+  } catch { return { upcoming: [], all: [] }; }
+};
+
+const fetchAnnouncements = async (): Promise<Announcement[]> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/master/announcements/`);
+    if (!res || !res.ok) return [];
+    const data = await res.json().catch(() => []);
+    const mapItem = (a: any) => ({ title: a.title ?? a.heading ?? '', content: a.content ?? a.description ?? a.message ?? a.body ?? a.details ?? a.text ?? '' });
+    if (Array.isArray(data)) return data.map(mapItem);
+    if (Array.isArray(data.results)) return data.results.map(mapItem);
+    return [];
+  } catch { return []; }
+};
+
+const getGreeting = (): { text: string; emoji: string } => {
   const h = new Date().getHours();
-  if (h < 12) return 'Good Morning';
-  if (h < 17) return 'Good Afternoon';
-  return 'Good Evening';
-};
-// ── Math Italic Unicode converter ─────────────────────────────
-const toMathItalic = (str: string): string => {
-  const map: Record<string, string> = {
-  A:'𝑨',B:'𝑩',C:'𝑪',D:'𝑫',E:'𝑬',F:'𝑭',G:'𝑮',H:'𝑯',I:'𝑰',
-  J:'𝑱',K:'𝑲',L:'𝑳',M:'𝑴',N:'𝑵',O:'𝑶',P:'𝑷',Q:'𝑸',R:'𝑹',
-  S:'𝑺',T:'𝑻',U:'𝑼',V:'𝑽',W:'𝑾',X:'𝑿',Y:'𝒀',Z:'𝒁',
-  a:'𝒂',b:'𝒃',c:'𝒄',d:'𝒅',e:'𝒆',f:'𝒇',g:'𝒈',h:'𝒉',i:'𝒊',
-  j:'𝒋',k:'𝒌',l:'𝒍',m:'𝒎',n:'𝒏',o:'𝒐',p:'𝒑',q:'𝒒',r:'𝒓',
-  s:'𝒔',t:'𝒕',u:'𝒖',v:'𝒗',w:'𝒘',x:'𝒙',y:'𝒚',z:'𝒛',
-};
-  return str.split('').map(c => map[c] ?? c).join('');
+  if (h < 12) return { text: 'Good Morning', emoji: '☀️' };
+  if (h < 17) return { text: 'Good Afternoon', emoji: '🌤️' };
+  return { text: 'Good Evening', emoji: '🌙' };
 };
 
-// ── User helper ───────────────────────────────────────────────
+const getMotivation = (): string => {
+  const h = new Date().getHours();
+  if (h < 12) return 'Have a productive day ahead!';
+  if (h < 17) return 'Keep up the great work!';
+  return 'Almost there, finish strong!';
+};
+
+const calcTotalBreakMinutes = (breaks: BreakRecord[]): number => {
+  let total = 0;
+  for (const b of breaks) {
+    if (!b.break_end || !b.break_start) continue;
+    const start = new Date(b.break_start).getTime();
+    const end = new Date(b.break_end).getTime();
+    if (!isNaN(start) && !isNaN(end)) {
+      total += Math.max(0, end - start) / 60000;
+    }
+  }
+  return total;
+};
+
+const calcBreakDuration = (start: string | null | undefined, end: string | null | undefined): string => {
+  if (!start) return '--';
+  const parseDT = (val: string): number | null => {
+    const d = new Date(val);
+    if (!isNaN(d.getTime())) return d.getTime();
+    const cleaned = val.trim().toLowerCase().replace(/\s+/g, ' ');
+    const isPM = cleaned.includes('pm');
+    const isAM = cleaned.includes('am');
+    const nums = cleaned.replace(/[^0-9:]/g, '').split(':').map(Number);
+    let h = nums[0], m = nums[1] || 0;
+    if (isNaN(h)) return null;
+    if (isPM && h < 12) h += 12;
+    if (isAM && h === 12) h = 0;
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m).getTime();
+  };
+  const startMs = parseDT(start);
+  if (startMs === null) return '--';
+  const endMs = end ? parseDT(end) : Date.now();
+  if (endMs === null) return '--';
+  const diffMs = Math.max(0, endMs - startMs);
+  const totalMin = Math.floor(diffMs / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+};
+
+const getTodayLabel = (): string => {
+  const now = new Date();
+  return now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+};
+
 const getUser = () => {
   const u = Auth.getUser();
   const name = u?.username ?? 'User';
-  const initials = name.slice(0, 2).toUpperCase();
-  return { name, role: u?.role ?? '', avatar: initials };
+  const parts = name.split('.');
+  const initials = parts.map((p: string) => p[0]?.toUpperCase() ?? '').join('').slice(0, 2);
+  const displayName = parts.map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(' ');
+  return { name: displayName, role: u?.role ?? '', initials };
 };
 
-// ── Types ─────────────────────────────────────────────────────
-type AnnouncementItem = {
-  id: string;
-  title: string;
-  body: string;
-  date: string;
-  tag: string;
-  tagColor: string;
-  tagBg: string;
+const C = {
+  black: '#0F172A',
+  charcoal: '#1E293B',
+  graphite: '#334155',
+  midGray: '#64748B',
+  softGray: '#94A3B8',
+  mist: '#E2E8F0',
+  offWhite: '#F8FAFC',
+  white: '#FFFFFF',
+  blue: '#5D6ECC',
+  blueLight: '#7B8ADB',
+  blueBg: '#EEF2FF',
+  blueDark: '#4B5BBF',
+  green: '#2E9B6E',
+  greenBg: '#D1FAE5',
+  greenLight: '#4AB587',
+  red: '#D96060',
+  redBg: '#FEE2E2',
+  amber: '#D9942E',
+  amberBg: '#FEF3C7',
+  orange: '#D97A3A',
+  orangeBg: '#FFF7ED',
+  rose: '#D96067',
+  roseBg: '#FFE4E6',
+  emerald: '#2E9B6E',
+  emeraldBg: '#D1FAE5',
+  indigo: '#5D6ECC',
+  indigoBg: '#EEF2FF',
+  teal: '#3E8F87',
+  navBg: '#FFFFFF',
+  shadow: '#000000',
 };
 
-type HolidayItem = {
-  id: string;
-  name: string;
-  date: string;
-  day: string;
-  type: string;
-};
-
-// ── Tag helper ────────────────────────────────────────────────
-const resolveTag = (priority?: string, tag?: string): { tag: string; tagColor: string; tagBg: string } => {
-  const raw = (priority ?? tag ?? 'info').toLowerCase();
-  if (raw.includes('urgent') || raw.includes('high'))
-    return { tag: 'URGENT', tagColor: C.white, tagBg: C.red };
-  if (raw.includes('policy') || raw.includes('medium'))
-    return { tag: 'POLICY', tagColor: C.white, tagBg: C.blue };
-  return { tag: 'INFO', tagColor: C.white, tagBg: C.graphite };
-};
-
-// ── Relative date display ─────────────────────────────────────
-const relativeDate = (raw: string): string => {
-  try {
-    const d = new Date(raw);
-    const now = new Date();
-    const diffMs = now.getTime() - d.getTime();
-    const diffH = Math.floor(diffMs / (1000 * 60 * 60));
-    if (diffH < 1) return 'Just now';
-    if (diffH < 24) return `${diffH}h ago`;
-    if (diffH < 48) return 'Yesterday';
-    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-  } catch { return raw; }
-};
-
-const formatDate = (raw: string): string => {
-  try {
-    const d = new Date(raw);
-    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  } catch { return raw; }
-};
-
-const getDayName = (raw: string): string => {
-  try { return new Date(raw).toLocaleDateString('en-IN', { weekday: 'long' }); }
-  catch { return ''; }
-};
-
-// ── API fetch: Announcements ──────────────────────────────────
-const fetchAnnouncements = async (): Promise<AnnouncementItem[]> => {
-  try {
-    const res = await fetch(`${BASE_URL}/master/announcements/`, {
-      method: 'GET', headers: authHeaders(),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? []);
-    return list.map((item: any, idx: number) => ({
-      id:    String(item.id ?? idx),
-      title: item.title ?? item.name ?? 'Announcement',
-      body:  item.description ?? item.body ?? item.content ?? '',
-      date:  item.date ?? item.created_at ?? item.published_at ?? '',
-      ...resolveTag(item.priority, item.tag),
-    }));
-  } catch { return []; }
-};
-
-// ── API fetch: Holidays ───────────────────────────────────────
-const fetchHolidays = async (): Promise<HolidayItem[]> => {
-  try {
-    const res = await fetch(`${BASE_URL}/master/holidays/`, {
-      method: 'GET', headers: authHeaders(),
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? []);
-    return list.map((item: any, idx: number) => {
-      const raw = item.date ?? item.holiday_date ?? '';
-      return {
-        id:   String(item.id ?? idx),
-        name: item.name ?? item.holiday_name ?? 'Holiday',
-        date: formatDate(raw),
-        day:  item.day ?? getDayName(raw),
-        type: item.type ?? item.holiday_type ?? 'National',
-      };
-    });
-  } catch { return []; }
-};
-
-// ── SVG Icons ─────────────────────────────────────────────────
 const HomeIcon = ({ color, active }: { color: string; active?: boolean }) => (
-  <Svg width={22} height={22} viewBox="0 0 24 24" fill={active ? color : 'none'}>
-    <Path
-      d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"
-      stroke={color}
-      strokeWidth={active ? "0" : "1.8"}
-      fill={active ? color : 'none'}
-      strokeLinejoin="round"
-    />
-    <Path d="M9 21V12h6v9" stroke={active ? C.white : color} strokeWidth="1.8" strokeLinecap="round" />
+  <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+    <Path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"
+      stroke={color} strokeWidth="1.8" fill={active ? color : 'none'} strokeLinejoin="round" />
+    <Path d="M9 21V12h6v9" stroke={active ? '#fff' : color} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
-const PlusIcon = ({ color }: { color: string }) => (
-  <Svg width={26} height={26} viewBox="0 0 24 24" fill="none">
-    <Circle cx="12" cy="12" r="10" stroke={color} strokeWidth="1.6" />
-    <Path d="M12 8v8M8 12h8" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+const CalendarNavIcon = ({ color }: { color: string }) => (
+  <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="4" width="18" height="18" rx="2" stroke={color} strokeWidth="1.8" />
+    <Path d="M16 2v4M8 2v4M3 10h18" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const RequestIcon = ({ color, active }: { color: string; active?: boolean }) => (
+  <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="3" width="18" height="18" rx="3" stroke={color} strokeWidth="1.8"
+      fill={active ? color : 'none'} />
+    <Path d="M12 8v8M8 12h8" stroke={active ? '#fff' : color} strokeWidth="2" strokeLinecap="round" />
+  </Svg>
+);
+
+const ReportsIcon = ({ color }: { color: string }) => (
+  <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+    <Path d="M18 20V10M12 20V4M6 20v-6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
 const ProfileIcon = ({ color, active }: { color: string; active?: boolean }) => (
   <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
     <Circle cx="12" cy="8" r="4" stroke={color} strokeWidth="1.8" fill={active ? color : 'none'} />
-    <Path d="M4 20c0-4 3.582-7 8-7s8 3 8 7"
-      stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <Path d="M4 20c0-4 3.582-7 8-7s8 3 8 7" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
 const LogoutIcon = ({ color }: { color: string }) => (
-  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-    <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"
-      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Path d="M16 17l5-5-5-5" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Path d="M21 12H9" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+    <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke={color} strokeWidth="1.8"
+      strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M16 17l5-5-5-5M21 12H9" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
   </Svg>
 );
 
-// ── Greeting Banner Component ─────────────────────────────────
-const GreetingBanner = ({ name, onLogout }: { name: string; onLogout: () => void }) => {
-  const greeting = getGreeting();
+const CloudSunIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="12" r="4" stroke={color} strokeWidth="1.8" />
+    <Path d="M12 2v2M4.22 4.22l1.42 1.42M2 12h2M20 12h2M18.36 5.64l1.42-1.42"
+      stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+    <Path d="M5 17a7 7 0 0 1 14 0" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const SunIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="12" r="5" stroke={color} strokeWidth="1.8" />
+    <Path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 5.64l1.42-1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 18.36l1.42 1.42"
+      stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+  </Svg>
+);
+
+const ClockIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="12" r="9" stroke={color} strokeWidth="1.8" />
+    <Path d="M12 7v5l3 3" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const FileInvoiceIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    <Path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const CheckCircleIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M22 4L12 14.01l-3-3" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const XCircleIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="12" r="10" stroke={color} strokeWidth="1.8" />
+    <Path d="M15 9l-6 6M9 9l6 6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const EditIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"
+      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"
+      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const PlusIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M12 5v14M5 12h14" stroke={color} strokeWidth="2" strokeLinecap="round" />
+  </Svg>
+);
+
+const ArrowInIcon = ({ color, size = 18 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="4" width="18" height="16" rx="2" stroke={color} strokeWidth="1.6" />
+    <Path d="M11 8l4 4-4 4M15 12H5" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const ArrowOutIcon = ({ color, size = 18 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="4" width="18" height="16" rx="2" stroke={color} strokeWidth="1.6" />
+    <Path d="M13 8l4 4-4 4M17 12H7" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+// ── Date helpers ──────────────────────────────────────────────
+const getMonthDates = (year: number, month: number) => {
+  const dates: { day: number; dayName: string; isToday: boolean; isWeekend: boolean }[] = [];
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const today = new Date();
+  for (let d = 1; d <= daysInMonth; d++) {
+    const date = new Date(year, month, d);
+    const dayName = date.toLocaleDateString('en-IN', { weekday: 'short' });
+    dates.push({
+      day: d,
+      dayName: dayName.slice(0, 3),
+      isToday: d === today.getDate() && month === today.getMonth() && year === today.getFullYear(),
+      isWeekend: dayName === 'Sat' || dayName === 'Sun',
+    });
+  }
+  return dates;
+};
+
+const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// ── Circular Progress ────────────────────────────────────────
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+const CircularProgress = ({
+  percentage, color, trackColor = '#F1F5F9', size = 60, strokeWidth = 6,
+  centerText, centerTextColor,
+}: {
+  percentage: number; color: string; trackColor?: string; size?: number; strokeWidth?: number;
+  centerText: string; centerTextColor: string;
+}) => {
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const animatedOffset = useRef(new Animated.Value(circumference)).current;
+  const hasAnimated = useRef(false);
+
+  useEffect(() => {
+    const targetOffset = circumference - (percentage / 100) * circumference;
+    if (hasAnimated.current) animatedOffset.setValue(circumference);
+    hasAnimated.current = true;
+    Animated.timing(animatedOffset, {
+      toValue: targetOffset,
+      duration: 1000,
+      useNativeDriver: false,
+    }).start();
+  }, [percentage]);
 
   return (
-    <View style={styles.greetingBanner}>
-      <View style={styles.greetingTopRow}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 1 }}>
-          <Image
-            source={require('../../assets/Trellisco-home.png')}
-            style={{ width: 70, height: 70, resizeMode: 'contain' }}
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <Circle cx={size / 2} cy={size / 2} r={radius} stroke={trackColor} strokeWidth={strokeWidth} fill="none" />
+        <G transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+          <AnimatedCircle
+            cx={size / 2} cy={size / 2} r={radius}
+            stroke={color} strokeWidth={strokeWidth}
+            strokeDasharray={circumference}
+            strokeDashoffset={animatedOffset}
+            strokeLinecap="round"
+            fill="none"
           />
-          <View>
-            <Text style={styles.greetingLabel}>{greeting.toUpperCase() + ','}</Text>
-            <Text style={styles.greetingName} numberOfLines={1} adjustsFontSizeToFit>
-              {toMathItalic(name.toUpperCase())}
-            </Text>
-          </View>
-        </View>
-        <TouchableOpacity onPress={onLogout} activeOpacity={0.7} style={styles.logoutBtn}>
-          <LogoutIcon color={C.black} />
-        </TouchableOpacity>
+        </G>
+      </Svg>
+      <View style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 10, fontWeight: '700', color: centerTextColor }}>{centerText}</Text>
       </View>
     </View>
   );
 };
 
-// ── Main Screen ───────────────────────────────────────────────
+// ── Fetching GIF Animation ───────────────────────────────────
+const FetchingGif = () => {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <Animated.View style={{ opacity: loaded ? 1 : 0 }}>
+      <Image
+        source={require('../../assets/placeholder.gif')}
+        style={{ width: 120, height: 120, borderRadius: 16 }}
+        onLoad={() => setLoaded(true)}
+      />
+    </Animated.View>
+  );
+};
+
+// ── Home Screen ──────────────────────────────────────────────
 const HomeScreen = () => {
   const navigation = useNavigation<any>();
-  const [activeTab, setActiveTab]       = useState<'home' | 'request' | 'profile'>('home');
-  const [infoTab, setInfoTab]           = useState<'announcements' | 'holidays'>('announcements');
-  const [punchedIn, setPunchedIn]       = useState(false);
-  const [punchInTime, setPunchInTime]   = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'home' | 'calendar' | 'request' | 'reports' | 'profile'>('home');
+  const [punchedIn, setPunchedIn] = useState(false);
+  const [punchInTime, setPunchInTime] = useState<string | null>(null);
   const [punchOutTime, setPunchOutTime] = useState<string | null>(null);
   const [punchLoading, setPunchLoading] = useState(false);
+  const [showPunchSuccess, setShowPunchSuccess] = useState(false);
+  const [punchSuccessMsg, setPunchSuccessMsg] = useState('');
+  const [showFetching, setShowFetching] = useState(false);
+  const [fetchingMsg, setFetchingMsg] = useState('');
+  const [showErrorPopup, setShowErrorPopup] = useState(false);
+  const [errorTitle, setErrorTitle] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const errorPopupAnim = useRef(new Animated.Value(0)).current;
+  const [onBreak, setOnBreak] = useState(false);
+  const [breakLoading, setBreakLoading] = useState(false);
+  const [requestInitialTab, setRequestInitialTab] = useState<'leave' | 'late' | 'early' | 'all'>('all');
+  const [calVisible, setCalVisible] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(new Date().getDate());
+  const [requestCounts, setRequestCounts] = useState<RequestCounts>({ total: 0, approved: 0, deny: 0, pending: 0 });
+  const [monthStats, setMonthStats] = useState<MonthAttendanceStats>({ present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 });
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [upcomingHolidays, setUpcomingHolidays] = useState<Holiday[]>([]);
+  const [allHolidays, setAllHolidays] = useState<Holiday[]>([]);
+  const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
+  const [customPickedDate, setCustomPickedDate] = useState(new Date());
+  const [bannerIndex, setBannerIndex] = useState(0);
+  const [showTour, setShowTour] = useState(false);
+  const [showHolidayModal, setShowHolidayModal] = useState(false);
+  const bannerRef = useRef<FlatList>(null);
+  const bannerIndexRef = useRef(0);
 
-  const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
-  const [holidays, setHolidays]           = useState<HolidayItem[]>([]);
-  const [annoLoading, setAnnoLoading]     = useState(false);
-  const [holLoading, setHolLoading]       = useState(false);
-  const [annoError, setAnnoError]         = useState(false);
-  const [holError, setHolError]           = useState(false);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const slideAnim = useRef(new Animated.Value(15)).current;
+  const bannerSlideCountRef = useRef(1);
+  const popupAnim = useRef(new Animated.Value(0)).current;
+  const [breakSheetVisible, setBreakSheetVisible] = useState(false);
+  const [breaksToday, setBreaksToday] = useState<BreakRecord[]>([]);
+  const [breaksLoading, setBreaksLoading] = useState(false);
+  const breakSlideAnim = useRef(new Animated.Value(300)).current;
+  const blinkAnim = useRef(new Animated.Value(0)).current;
+  const fetchingAnim = useRef(new Animated.Value(0)).current;
 
-  const fadeAnim  = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(16)).current;
+  const now = new Date();
+  const currentMonth = now.getMonth();
+  const currentYear = now.getFullYear();
+  const monthDates = getMonthDates(currentYear, currentMonth);
 
   useEffect(() => {
     Animated.parallel([
-      Animated.timing(fadeAnim,  { toValue: 1, duration: 420, useNativeDriver: true }),
-      Animated.timing(slideAnim, { toValue: 0, duration: 400, useNativeDriver: true }),
+      Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }),
+      Animated.timing(slideAnim, { toValue: 0, duration: 480, useNativeDriver: true }),
     ]).start();
+
+    AsyncStorage.getItem('onboarding_tour_done_v1').then(val => {
+      if (val !== 'true') setShowTour(true);
+    });
 
     const loadAttendance = async () => {
       const todayKey = new Date().toISOString().slice(0, 10);
       const apiData = await fetchTodayAttendance();
       if (apiData !== null) {
         const { inTime, outTime, hasCheckedIn, hasCheckedOut } = apiData;
-        setPunchInTime(inTime);
-        setPunchOutTime(outTime);
+        setPunchInTime(inTime); setPunchOutTime(outTime);
         setPunchedIn(hasCheckedIn && !hasCheckedOut);
-        try {
-          await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut }));
-        } catch {}
+        try { await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut })); } catch {}
         return;
       }
       try {
         const cached = await AsyncStorage.getItem(`punch_${todayKey}`);
         if (cached) {
           const { inTime, outTime, hasCheckedIn, hasCheckedOut } = JSON.parse(cached);
-          setPunchInTime(inTime ?? null);
-          setPunchOutTime(outTime ?? null);
-          if (hasCheckedIn !== undefined) {
-            setPunchedIn(hasCheckedIn && !hasCheckedOut);
-          } else {
-            setPunchedIn(!!inTime && !outTime);
-          }
+          setPunchInTime(inTime ?? null); setPunchOutTime(outTime ?? null);
+          setPunchedIn(hasCheckedIn !== undefined ? (hasCheckedIn && !hasCheckedOut) : (!!inTime && !outTime));
         }
       } catch {}
     };
     loadAttendance();
+    const deviceId = License.getDeviceId();
+    if (deviceId) {
+      PushNotifications.register(deviceId);
+    }
 
-    setAnnoLoading(true);
-    setAnnoError(false);
-    fetchAnnouncements()
-      .then(data => { setAnnouncements(data); if (data.length === 0) setAnnoError(true); })
-      .catch(() => setAnnoError(true))
-      .finally(() => setAnnoLoading(false));
+    fetchBreakStatus().then(status => setOnBreak(status));
+    fetchBreaksToday().then(data => setBreaksToday(data));
+    fetchRequestStats().then(stats => setRequestCounts(stats));
+    fetchMonthAttendance(currentYear, currentMonth).then(stats => setMonthStats(stats));
+    fetchUpcomingHolidays().then(({ upcoming, all }) => { setUpcomingHolidays(upcoming); setAllHolidays(all); });
+    fetchAnnouncements().then(list => {
+      setAnnouncements(list);
+      bannerSlideCountRef.current = 1 + list.length;
+    });
 
-    setHolLoading(true);
-    setHolError(false);
-    fetchHolidays()
-      .then(data => { setHolidays(data); if (data.length === 0) setHolError(true); })
-      .catch(() => setHolError(true))
-      .finally(() => setHolLoading(false));
+    const autoSlide = setInterval(() => {
+      const count = bannerSlideCountRef.current;
+      if (count <= 1) return;
+      const next = (bannerIndexRef.current + 1) % count;
+      bannerRef.current?.scrollToOffset({ offset: next * (width - 32), animated: true });
+      bannerIndexRef.current = next;
+      setBannerIndex(next);
+    }, 4000);
+    return () => clearInterval(autoSlide);
   }, []);
 
-  const handlePunch = async () => {
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-    const endpoint = punchedIn
-      ? `${BASE_URL}/attendance/check-out/`
-      : `${BASE_URL}/attendance/check-in/`;
-
-    setPunchLoading(true);
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({}),
+  useEffect(() => {
+    const isToday = selectedDate === new Date().getDate() &&
+      currentMonth === new Date().getMonth() &&
+      currentYear === new Date().getFullYear();
+    if (isToday) {
+      fetchTodayAttendance().then((data) => {
+        if (data) {
+          setPunchInTime(data.inTime);
+          setPunchOutTime(data.outTime);
+          setPunchedIn(data.hasCheckedIn && !data.hasCheckedOut);
+        }
       });
-      const data = await res.json().catch(() => ({}));
+    } else {
+      fetchAttendanceByDate(currentYear, currentMonth, selectedDate).then((data) => {
+        if (data) {
+          setPunchInTime(data.inTime);
+          setPunchOutTime(data.outTime);
+          setPunchedIn(data.hasCheckedIn && !data.hasCheckedOut);
+        } else {
+          setPunchInTime(null);
+          setPunchOutTime(null);
+          setPunchedIn(false);
+        }
+      });
+    }
+  }, [selectedDate]);
 
+  useEffect(() => {
+    if (breakSheetVisible) {
+      setBreaksLoading(true);
+      fetchBreaksToday().then(data => {
+        setBreaksToday(data);
+        setBreaksLoading(false);
+      });
+    }
+  }, [breakSheetVisible]);
+
+  useEffect(() => {
+    if (onBreak) {
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(blinkAnim, { toValue: 1, duration: 500, useNativeDriver: true }),
+          Animated.timing(blinkAnim, { toValue: 0, duration: 500, useNativeDriver: true }),
+        ]),
+      ).start();
+    } else {
+      blinkAnim.setValue(0);
+      blinkAnim.stopAnimation();
+    }
+  }, [onBreak]);
+
+  useEffect(() => {
+    Animated.timing(fetchingAnim, {
+      toValue: showFetching ? 1 : 0,
+      duration: showFetching ? 300 : 200,
+      useNativeDriver: true,
+    }).start();
+  }, [showFetching]);
+
+  const doPunch = async (action: 'in' | 'out') => {
+    const endpoint = action === 'in' ? `${BASE_URL}/attendance/check-in/` : `${BASE_URL}/attendance/check-out/`;
+    const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    setPunchLoading(true);
+    setFetchingMsg('Fetching location...');
+    setShowFetching(true);
+    try {
+      console.log(`[doPunch] ${action} → ${endpoint}`);
+
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setShowFetching(false);
+        showErrorAlert('Location Access Needed', 'Turn on location to punch in or out.');
+        return;
+      }
+      const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      console.log(`[doPunch] location: ${loc.coords.latitude}, ${loc.coords.longitude}`);
+
+      setFetchingMsg(action === 'in' ? 'Punching in...' : 'Punching out...');
+      const body = JSON.stringify({
+        latitude: parseFloat(loc.coords.latitude.toFixed(6)),
+        longitude: parseFloat(loc.coords.longitude.toFixed(6)),
+      });
+      const res = await fetchWithAuth(endpoint, { method: 'POST', body });
+      if (!res) {
+        setShowFetching(false);
+        showErrorAlert('Session Expired', 'Please sign in again to continue.');
+        Auth.clear();
+        navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+        return;
+      }
+      const bodyText = await res.text();
+      console.log(`[doPunch] response status: ${res.status} ${res.statusText}`);
+      console.log(`[doPunch] response body:`, bodyText);
+      const data = JSON.parse(bodyText);
       if (!res.ok) {
+        const todayData = await fetchTodayAttendance();
+        if (todayData) {
+          const { inTime, outTime, hasCheckedIn, hasCheckedOut } = todayData;
+          setPunchInTime(inTime); setPunchOutTime(outTime);
+          setPunchedIn(hasCheckedIn && !hasCheckedOut);
+          const todayKey = new Date().toISOString().slice(0, 10);
+          try { await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut })); } catch {}
+        }
         const errors = data?.non_field_errors ?? [];
         const alreadyIn  = errors.some((e: string) => e.toLowerCase().includes('already checked in'));
         const alreadyOut = errors.some((e: string) => e.toLowerCase().includes('already checked out'));
-        if (alreadyIn || alreadyOut) {
-          const todayData = await fetchTodayAttendance();
-          if (todayData) {
-            const { inTime, outTime, hasCheckedIn, hasCheckedOut } = todayData;
-            setPunchInTime(inTime);
-            setPunchOutTime(outTime);
-            setPunchedIn(hasCheckedIn && !hasCheckedOut);
-            const todayKey = new Date().toISOString().slice(0, 10);
-            try {
-              await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut }));
-            } catch {}
-          }
-          return;
-        }
-        const msg = data?.detail || data?.message || (errors[0] ?? `Error ${res.status}`);
-        Alert.alert('Error', msg);
+        if (action === 'in' && alreadyIn) { setShowFetching(false); showErrorAlert('Already Checked In', 'Looks like you already checked in today!'); return; }
+        if (action === 'out' && alreadyOut) { setShowFetching(false); showErrorAlert('Already Checked Out', 'You have already checked out for today!'); return; }
+        if (action === 'out' && (data?.detail?.toLowerCase().includes('not checked in') || errors.some((e: string) => e.toLowerCase().includes('not checked in')))) { setShowFetching(false); showErrorAlert('Not Checked In Yet', 'Please check in first before checking out.'); return; }
+        const msg = data?.error || data?.detail || data?.message || errors[0] || `Error ${res.status}`;
+        setShowFetching(false);
+        showErrorAlert('Heads Up', msg);
         return;
       }
-
+      setShowFetching(false);
       const rec = data.attendance ?? data;
       const todayKey = new Date().toISOString().slice(0, 10);
-      if (!punchedIn) {
-        const inTime =
-          rec.check_in_time_formatted ?? rec.check_in_formatted ?? rec.check_in ?? timeStr;
-        setPunchedIn(true);
-        setPunchInTime(inTime);
-        setPunchOutTime(null);
-        try {
-          await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime: null }));
-        } catch {}
+      if (action === 'in') {
+        const inTime = rec.check_in_time_formatted ?? rec.check_in_formatted ?? rec.check_in ?? timeStr;
+        setPunchedIn(true); setPunchInTime(inTime); setPunchOutTime(null);
+        try { await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime: null })); } catch {}
+        showSuccessPopup('Punched In Successfully!');
+        Notifications.scheduleNotificationAsync({
+          content: { title: 'Punched In', body: 'You have successfully checked in.' },
+          trigger: null,
+        });
       } else {
-        const outTime =
-          rec.check_out_time_formatted ?? rec.check_out_formatted ?? rec.check_out ?? timeStr;
-        setPunchedIn(false);
-        setPunchOutTime(outTime);
+        const outTime = rec.check_out_time_formatted ?? rec.check_out_formatted ?? rec.check_out ?? timeStr;
+        setPunchedIn(false); setPunchOutTime(outTime);
         try {
           const existing = await AsyncStorage.getItem(`punch_${todayKey}`);
           const prev = existing ? JSON.parse(existing) : {};
           await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime: prev.inTime, outTime }));
         } catch {}
+        showSuccessPopup('Punched Out Successfully!');
+        Notifications.scheduleNotificationAsync({
+          content: { title: 'Punched Out', body: 'You have successfully checked out.' },
+          trigger: null,
+        });
       }
     } catch (e: any) {
-      Alert.alert('Network Error', e.message);
+      console.log(`[doPunch] exception:`, e.message, e);
+      setShowFetching(false);
+      showErrorAlert('Connection Issue', 'Please check your internet connection and try again.');
     } finally {
       setPunchLoading(false);
     }
   };
 
-  const handleLogout = () => {
-    Alert.alert(
-      'Logout',
-      'Are you sure you want to logout?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Logout',
-          style: 'destructive',
-          onPress: () => {
-            Auth.clear();
-            navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-          },
+  const doBreak = async (action: 'start' | 'end') => {
+    const endpoint = action === 'start'
+      ? `${BASE_URL}/attendance/breaks/start/`
+      : `${BASE_URL}/attendance/breaks/end/`;
+    setBreakLoading(true);
+    try {
+      const res = await fetchWithAuth(endpoint, { method: 'POST', body: JSON.stringify({}) });
+      if (!res) {
+        showErrorAlert('Session Expired', 'Please sign in again to continue.');
+        Auth.clear();
+        navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errors = data?.non_field_errors ?? [];
+        if (action === 'start' && errors.some((e: string) => e.toLowerCase().includes('already on break'))) {
+          showErrorAlert('Already on Break', 'You are already on break! End it first to start a new one.');
+          return;
+        }
+        if (action === 'end' && errors.some((e: string) => e.toLowerCase().includes('not on break'))) {
+          showErrorAlert('Not on Break', 'You are not on break right now. Start one first!');
+          return;
+        }
+        const errMsg = data?.error || data?.detail || data?.message || (Array.isArray(data?.non_field_errors) ? data.non_field_errors[0] : null) || 'Something went wrong. Please try again.';
+        showErrorAlert('Oops!', errMsg);
+        return;
+      }
+      setOnBreak(action === 'start');
+      showSuccessPopup(action === 'start' ? 'Break In Started!' : 'Break Out Ended!');
+      Notifications.scheduleNotificationAsync({
+        content: {
+          title: action === 'start' ? 'Break In Started' : 'Break Out Ended',
+          body: action === 'start' ? 'Your break has started.' : 'Your break has ended.',
         },
-      ],
-    );
+        trigger: null,
+      });
+    } catch (e: any) {
+      showErrorAlert('Connection Issue', 'Please check your internet connection and try again.');
+    } finally {
+      setBreakLoading(false);
+    }
+  };
+
+  const showSuccessPopup = (msg: string) => {
+    setPunchSuccessMsg(msg);
+    setShowPunchSuccess(true);
+    popupAnim.setValue(0);
+    Animated.timing(popupAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
+    setTimeout(() => {
+      Animated.timing(popupAnim, { toValue: 0, duration: 250, useNativeDriver: true }).start(() => {
+        setShowPunchSuccess(false);
+      });
+    }, 2000);
+  };
+
+  const showErrorAlert = (title: string, message: string) => {
+    setErrorTitle(title);
+    setErrorMsg(message);
+    setShowErrorPopup(true);
+    errorPopupAnim.setValue(0);
+    Animated.timing(errorPopupAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
+  };
+
+  const dismissErrorPopup = () => {
+    Animated.timing(errorPopupAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start(() => {
+      setShowErrorPopup(false);
+    });
+  };
+
+  const handleLogout = () => {
+    Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign Out', style: 'destructive', onPress: () => {
+        AsyncStorage.removeItem('onboarding_tour_done_v1');
+        Auth.clear();
+        navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+      }},
+    ]);
   };
 
   const user = getUser();
+  const { text: greetText, emoji: greetEmoji } = getGreeting();
+
+  const calcHours = (inTime: string | null, outTime: string | null, breakMinutes: number = 0): string => {
+    const parseTime = (t: string): number | null => {
+      const cleaned = t.trim().toLowerCase().replace(/\s+/g, ' ');
+      const isPM = cleaned.includes('pm');
+      const isAM = cleaned.includes('am');
+      const nums = cleaned.replace(/[^0-9:]/g, '').split(':').map(Number);
+      let h = nums[0], m = nums[1] || 0;
+      if (isNaN(h)) return null;
+      if (isPM && h < 12) h += 12;
+      if (isAM && h === 12) h = 0;
+      return h * 60 + m;
+    };
+    if (!inTime) return '--h --m';
+    const start = parseTime(inTime);
+    if (start === null) return '--h --m';
+    let endMinutes: number;
+    if (outTime) {
+      const parsed = parseTime(outTime);
+      if (parsed === null) return '--h --m';
+      endMinutes = parsed;
+    } else {
+      const now = new Date();
+      endMinutes = now.getHours() * 60 + now.getMinutes();
+    }
+    const diff = Math.max(0, endMinutes - start - breakMinutes);
+    const h = Math.floor(diff / 60);
+    const m = Math.floor(diff % 60);
+    return `${h}h ${m}m`;
+  };
+
+  const isViewingToday = selectedDate === new Date().getDate() &&
+    currentMonth === new Date().getMonth() &&
+    currentYear === new Date().getFullYear();
+  const isPastDate = !isViewingToday && (() => {
+    const sel = new Date(currentYear, currentMonth, selectedDate);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return sel < today;
+  })();
+  const pastDateLocked = isPastDate && !punchOutTime;
+  const breakMinutes = isViewingToday ? calcTotalBreakMinutes(breaksToday) : 0;
+  const totalHoursDisplay = calcHours(punchInTime, punchOutTime, breakMinutes);
 
   const NAV_ITEMS = [
-    { key: 'home',    label: 'Home',    Icon: HomeIcon },
-    { key: 'request', label: 'Request', Icon: PlusIcon },
-    { key: 'profile', label: 'Profile', Icon: ProfileIcon },
+    { key: 'home',     label: 'Home',     Icon: HomeIcon },
+    { key: 'calendar', label: 'Calendar',  Icon: CalendarNavIcon },
+    { key: 'request',  label: 'Request',   Icon: RequestIcon },
+    { key: 'reports',  label: 'Reports',   Icon: ReportsIcon },
+    { key: 'profile',  label: 'Profile',   Icon: ProfileIcon },
   ] as const;
 
-  // ── Render ────────────────────────────────────────────────
   return (
-<SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-  <StatusBar barStyle="dark-content" backgroundColor={C.white} />
+    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+      <StatusBar barStyle="dark-content" backgroundColor={C.offWhite} />
 
-  {activeTab === 'request' ? (
-    <RequestScreen />
-  ) : activeTab === 'profile' ? (
-    <ProfileScreen />
-  ) : (
-    <>
-      {/* ── Greeting Banner outside ScrollView ── */}
-      <GreetingBanner name={user.name} onLogout={handleLogout} />
-
-      <Animated.ScrollView
-        style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-
-          {/* ── Punch Card ── */}
-          <View style={styles.punchCard}>
-            <View style={styles.punchTimesRow}>
-              <View style={styles.punchTimeCol}>
-                <Text style={styles.punchTimeLabel}>PUNCH IN</Text>
-                <Text style={[styles.punchTimeValue, { color: C.black }]}>
-                  {punchInTime ?? '--:--'}
-                </Text>
+      {activeTab === 'request' ? (
+        <RequestScreen key={requestInitialTab} initialTab={requestInitialTab} />
+      ) : activeTab === 'profile' ? (
+        <ProfileScreen />
+      ) : activeTab === 'calendar' ? (
+        <CalendarScreen />
+      ) : activeTab === 'reports' ? (
+        <ReportScreen />
+      ) : (
+        <>
+        <AttendanceCalendarModal visible={calVisible} onClose={() => setCalVisible(false)} />
+        <Animated.ScrollView
+          style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* ── Header ── */}
+          <View style={styles.header}>
+            <View style={styles.headerLeft}>
+              <View style={styles.avatarWrap}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{user.initials}</Text>
+                </View>
+                <View style={styles.onlineDot} />
               </View>
-
-              <View style={styles.punchDivider} />
-
-              <View style={[styles.punchTimeCol, { alignItems: 'flex-end' }]}>
-                <Text style={styles.punchTimeLabel}>PUNCH OUT</Text>
-                <Text style={[styles.punchTimeValue, { color: C.softGray }]}>
-                  {punchOutTime ?? '--:--'}
+              <View>
+                <Text style={styles.userName} numberOfLines={1}>{user.name}</Text>
+                <Text style={styles.userMeta}>
+                  {user.role ? `Full-Time ${user.role}` : 'Employee'}
                 </Text>
               </View>
             </View>
+            <View style={styles.headerRight}>
+              <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn} activeOpacity={0.7}>
+                <LogoutIcon color={C.midGray} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          {/* ── Hero Banner (sliding) ── */}
+          <View style={styles.heroBannerWrap}>
+            <FlatList
+              ref={bannerRef}
+              data={(() => {
+                const slides: { greeting: string; subtext: string }[] = [
+                  { greeting: `Hello ${user.name.split(' ')[0]}`, subtext: getMotivation() },
+                ];
+                if (announcements.length > 0) {
+                  announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content }));
+                } else {
+                  slides.push({ greeting: 'Announcements', subtext: 'No new announcements' });
+                }
+                return slides;
+              })()}
+              keyExtractor={(_, i) => String(i)}
+              horizontal
+              pagingEnabled
+              showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => {
+                const idx = Math.round(e.nativeEvent.contentOffset.x / (width - 32));
+                bannerIndexRef.current = idx;
+                setBannerIndex(idx);
+              }}
+              renderItem={({ item }) => (
+                <View style={styles.heroBanner}>
+                  <View style={styles.heroContent}>
+                    <Text style={styles.heroGreeting}>{item.greeting}</Text>
+                    <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                  </View>
+                  <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
+                </View>
+              )}
+            />
+            <View style={styles.bannerDots}>
+              {(() => {
+                const count = 1 + Math.max(announcements.length, 1);
+                return Array.from({ length: count }, (_, i) => (
+                  <View key={i} style={[styles.bannerDot, i === bannerIndex && styles.bannerDotActive]} />
+                ));
+              })()}
+            </View>
+          </View>
+
+          {/* ── Punch Actions (2-column) ── */}
+          <View style={styles.punchRow}>
+            {punchedIn && isViewingToday ? (
+              <View style={{ flex: 1, gap: 8 }}>
+                <TouchableOpacity
+                  onPress={() => doBreak('start')}
+                  activeOpacity={0.85}
+                  disabled={breakLoading}
+                  style={{ flex: 1 }}
+                >
+                  <LinearGradient
+                    colors={['#3E8F87', '#5EADA3']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.punchInCard}
+                  >
+                    <View style={styles.punchCardIcon}>
+                      <ArrowInIcon color="#fff" size={18} />
+                    </View>
+                    <View style={styles.punchCardTextWrap}>
+                      <Text style={styles.punchCardLabel}>BREAK IN</Text>
+                      <Text style={styles.punchCardTime}>{onBreak ? 'On Break' : 'Start'}</Text>
+                    </View>
+                  </LinearGradient>
+                </TouchableOpacity>
+                <View style={{ flex: 1 }}>
+                  <TouchableOpacity
+                    onPress={() => doBreak('end')}
+                    activeOpacity={0.85}
+                    disabled={breakLoading}
+                    style={{ flex: 1 }}
+                  >
+                    <LinearGradient
+                      colors={['#D97706', '#F59E0B']}
+                      start={{ x: 0, y: 0 }}
+                      end={{ x: 1, y: 1 }}
+                      style={styles.punchOutCard}
+                    >
+                      <View style={styles.punchCardIcon}>
+                        <ArrowOutIcon color="#fff" size={18} />
+                      </View>
+                      <View style={styles.punchCardTextWrap}>
+                        <Text style={styles.punchCardLabel}>BREAK OUT</Text>
+                        <Text style={styles.punchCardTime}>{onBreak ? 'End Break' : 'Not on break'}</Text>
+                      </View>
+                    </LinearGradient>
+                  </TouchableOpacity>
+                  {onBreak && (
+                    <>
+                      <Animated.View
+                        pointerEvents="none"
+                        style={[
+                          styles.breakBorderBase,
+                          {
+                            borderColor: '#EF4444',
+                            opacity: blinkAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+                          },
+                        ]}
+                      />
+                      <Animated.View
+                        pointerEvents="none"
+                        style={[
+                          styles.breakBorderBase,
+                          {
+                            borderColor: '#FFFFFF',
+                            opacity: blinkAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }),
+                          },
+                        ]}
+                      />
+                    </>
+                  )}
+                </View>
+              </View>
+            ) : (
+              <TouchableOpacity
+                onPress={() => doPunch('in')}
+                activeOpacity={pastDateLocked ? 1 : 0.85}
+                disabled={punchLoading || pastDateLocked}
+                style={{ flex: 1 }}
+              >
+                <LinearGradient
+                  colors={pastDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#3E8F87', '#5EADA3'] as any)}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.punchInCard}
+                >
+                  <View style={styles.punchCardIcon}>
+                    <ArrowInIcon color={pastDateLocked ? C.softGray : '#fff'} size={20} />
+                  </View>
+                  <View style={styles.punchCardTextWrap}>
+                    <Text style={styles.punchCardLabel}>PUNCH IN</Text>
+                    <Text style={[styles.punchCardTime, { color: pastDateLocked ? C.softGray : '#fff' }]}>{punchInTime || '--:-- --'}</Text>
+                  </View>
+                </LinearGradient>
+              </TouchableOpacity>
+            )}
 
             <TouchableOpacity
-              style={[styles.punchBtn, punchedIn && styles.punchBtnOut]}
-              onPress={handlePunch}
-              activeOpacity={0.85}
-              disabled={punchLoading}
+              onPress={() => doPunch('out')}
+              activeOpacity={pastDateLocked && punchedIn ? 1 : 0.85}
+              disabled={punchLoading || (pastDateLocked && punchedIn)}
+              style={{ flex: 1 }}
             >
-              {punchLoading ? (
-                <ActivityIndicator color={C.white} />
-              ) : (
-                <Text style={styles.punchBtnText}>
-                  {punchedIn ? 'Punch Out' : 'Punch In'}
-                </Text>
-              )}
+              <LinearGradient
+                colors={pastDateLocked && punchedIn ? (['#D1D5DB', '#E5E7EB'] as any) : (['#D96060', '#E6807F'] as any)}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={[styles.punchOutCard, punchedIn && styles.punchOutCardEnlarged]}
+              >
+                <View style={[styles.punchCardIcon, punchedIn && styles.punchCardIconEnlarged]}>
+                  <ArrowOutIcon color={pastDateLocked && punchedIn ? C.softGray : '#fff'} size={punchedIn ? 28 : 20} />
+                </View>
+                <View style={punchedIn ? styles.punchCardTextWrapCentered : styles.punchCardTextWrap}>
+                  <Text style={styles.punchCardLabel}>PUNCH OUT</Text>
+                  <Text style={[styles.punchCardTime, { color: pastDateLocked && punchedIn ? C.softGray : '#fff' }]}>{punchOutTime || '--:-- --'}</Text>
+                </View>
+              </LinearGradient>
             </TouchableOpacity>
           </View>
 
-          {/* ── Announcements / Holidays Toggle ── */}
-          <View style={styles.infoSection}>
-            <View style={styles.toggleBar}>
+          {/* ── My Attendance ── */}
+          <View style={styles.attendanceSection}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>My Attendance</Text>
+              <View style={styles.monthPicker}>
+                <TouchableOpacity onPress={() => { setBreakSheetVisible(true); Animated.timing(breakSlideAnim, { toValue: 0, duration: 350, useNativeDriver: true }).start(); }} style={styles.viewBreaksBtn}>
+                  <Text style={styles.monthPickerText}>View Breaks</Text>
+                  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+                    <Path d="M9 6l6 6-6 6" stroke={C.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </Svg>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {/* Date Picker Horizontal */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.dateScrollContent}
+            >
+                {monthDates.map((item) => (
+                  <TouchableOpacity
+                    key={item.day}
+                    onPress={() => setSelectedDate(item.day)}
+                    activeOpacity={0.7}
+                    style={[
+                      styles.dateItem,
+                      selectedDate === item.day && styles.dateItemActive,
+                      item.isWeekend && selectedDate !== item.day && styles.dateItemWeekend,
+                    ]}
+                  >
+                    <Text style={[
+                      styles.dateItemDay,
+                      selectedDate === item.day && styles.dateItemDayActive,
+                      item.isWeekend && selectedDate !== item.day && styles.dateItemDayWeekend,
+                    ]}>{item.day}</Text>
+                    <Text style={[
+                      styles.dateItemName,
+                      selectedDate === item.day && styles.dateItemNameActive,
+                    ]}>{item.dayName}</Text>
+                  </TouchableOpacity>
+                ))}
+                <TouchableOpacity onPress={() => setShowCustomDatePicker(true)} activeOpacity={0.7} style={styles.customDatePill}>
+                  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+                    <Rect x="3" y="4" width="18" height="16" rx="2" stroke={C.midGray} strokeWidth="1.6" />
+                    <Path d="M16 2v4M8 2v4M3 10h18" stroke={C.midGray} strokeWidth="1.6" strokeLinecap="round" />
+                  </Svg>
+                </TouchableOpacity>
+            </ScrollView>
+
+            {/* Attendance Status Grid */}
+            <View style={styles.attendanceGrid}>
+              {/* Check-in */}
+              <View style={[styles.attCard, { backgroundColor: '#f4faf9' }]}>
+                <View style={styles.attCardIconWrap}>
+                  <CloudSunIcon color="#fff" size={16} />
+                </View>
+                <Text style={styles.attCardLabel}>Check-in</Text>
+                <Text style={[styles.attCardValue, punchInTime ? styles.attCardValueActive : styles.attCardValueMuted]}>
+                  {punchInTime || '--:-- --'}
+                </Text>
+              </View>
+
+              {/* Check-out */}
+              <View style={[styles.attCard, { backgroundColor: '#fdf3f2' }]}>
+                <View style={[styles.attCardIconWrap, { backgroundColor: C.rose }]}>
+                  <SunIcon color="#fff" size={16} />
+                </View>
+                <Text style={styles.attCardLabel}>Check-out</Text>
+                <Text style={[styles.attCardValue, punchOutTime ? styles.attCardValueActive : styles.attCardValueMuted]}>
+                  {punchOutTime || '--:-- --'}
+                </Text>
+              </View>
+
+              {/* Total Hours */}
+              <View style={[styles.attCard, { backgroundColor: '#eef2ff' }]}>
+                <View style={[styles.attCardIconWrap, { backgroundColor: C.indigo }]}>
+                  <ClockIcon color="#fff" size={16} />
+                </View>
+                <Text style={styles.attCardLabel}>Total Hours</Text>
+                <Text style={[styles.attCardValue, totalHoursDisplay !== '--h --m' ? styles.attCardValueActive : styles.attCardValueMuted]}>
+                  {totalHoursDisplay}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* ── Request Section ── */}
+          <View style={styles.requestSection}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>My Requests</Text>
               <TouchableOpacity
-                style={[styles.toggleBtn, infoTab === 'announcements' && styles.toggleBtnActive]}
-                onPress={() => setInfoTab('announcements')}
+                style={styles.addRequestBtn}
+                onPress={() => { setRequestInitialTab('all'); setActiveTab('request'); }}
                 activeOpacity={0.8}
               >
-                <Text style={[styles.toggleBtnText, infoTab === 'announcements' && styles.toggleBtnTextActive]}>
-                  ANNOUNCEMENTS
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.toggleBtn, infoTab === 'holidays' && styles.toggleBtnActive]}
-                onPress={() => setInfoTab('holidays')}
-                activeOpacity={0.8}
-              >
-                <Text style={[styles.toggleBtnText, infoTab === 'holidays' && styles.toggleBtnTextActive]}>
-                  HOLIDAYS
-                </Text>
+                <PlusIcon color="#fff" size={14} />
               </TouchableOpacity>
             </View>
 
-            {infoTab === 'announcements' && (
-              <>
-                {annoLoading ? (
-                  <View style={styles.loadingWrap}>
-                    <ActivityIndicator size="small" color={C.blue} />
-                  </View>
-                ) : annoError || announcements.length === 0 ? (
-                  <View style={styles.emptyWrap}>
-                    <Text style={styles.emptyText}>No announcements available</Text>
-                  </View>
-                ) : (
-                  announcements.map((item, idx) => (
-                    <View
-                      key={item.id}
-                      style={[styles.annoCard, idx < announcements.length - 1 && styles.annoCardBorder]}
-                    >
-                      <View style={styles.annoMeta}>
-                        <View style={[styles.annoTagPill, { backgroundColor: item.tagBg }]}>
-                          <Text style={[styles.annoTagText, { color: item.tagColor }]}>{item.tag}</Text>
-                        </View>
-                        <Text style={styles.annoTime}>{relativeDate(item.date)}</Text>
-                      </View>
-                      <Text style={styles.annoTitle}>{item.title}</Text>
-                      <Text style={styles.annoBody} numberOfLines={3}>{item.body}</Text>
-                    </View>
-                  ))
-                )}
-              </>
-            )}
+            <View style={styles.requestGrid}>
+              <View style={[styles.requestCard, { backgroundColor: '#f5f6ff' }]}>
+                <View style={[styles.requestCardIcon, { backgroundColor: C.blue }]}>
+                  <FileInvoiceIcon color="#fff" size={14} />
+                </View>
+                <Text style={styles.requestCardCount}>{requestCounts.total}</Text>
+                <Text style={styles.requestCardLabel}>Request</Text>
+              </View>
+              <View style={[styles.requestCard, { backgroundColor: '#f0f9f4' }]}>
+                <View style={[styles.requestCardIcon, { backgroundColor: C.green }]}>
+                  <CheckCircleIcon color="#fff" size={14} />
+                </View>
+                <Text style={styles.requestCardCount}>{requestCounts.approved}</Text>
+                <Text style={styles.requestCardLabel}>Approved</Text>
+              </View>
+              <View style={[styles.requestCard, { backgroundColor: '#fff1f1' }]}>
+                <View style={[styles.requestCardIcon, { backgroundColor: C.rose }]}>
+                  <XCircleIcon color="#fff" size={14} />
+                </View>
+                <Text style={styles.requestCardCount}>{requestCounts.deny}</Text>
+                <Text style={styles.requestCardLabel}>Deny</Text>
+              </View>
+              <View style={[styles.requestCard, { backgroundColor: '#fff8f0' }]}>
+                <View style={[styles.requestCardIcon, { backgroundColor: C.orange }]}>
+                  <EditIcon color="#fff" size={14} />
+                </View>
+                <Text style={[styles.requestCardCount, { color: C.orange }]}>{requestCounts.pending}</Text>
+                <Text style={styles.requestCardLabel}>Pending</Text>
+              </View>
+            </View>
+          </View>
 
-            {infoTab === 'holidays' && (
-              <>
-                {holLoading ? (
-                  <View style={styles.loadingWrap}>
-                    <ActivityIndicator size="small" color={C.blue} />
+          {/* ── Total Work Days ── */}
+          <View style={styles.workDaysSection}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Total Work Days</Text>
+              <View style={styles.yearPicker}>
+                <Text style={styles.yearPickerText}>{currentYear}</Text>
+              </View>
+            </View>
+
+            <View style={styles.progressRow}>
+              {[
+                { label: 'Present', value: monthStats.present, color: C.green, bg: '#D1FAE5' },
+                { label: 'Half Day', value: monthStats.half, color: C.blue, bg: '#EFF6FF' },
+                { label: 'Leave', value: monthStats.leave, color: C.orange, bg: '#FEF3C7' },
+              ].map((s, i) => (
+                <View key={i} style={styles.progressItem}>
+                  <Text style={[styles.progressValue, { color: s.color }]}>{s.value}</Text>
+                  <View style={[styles.progressLabelRow, { backgroundColor: s.bg }]}>
+                    <View style={[styles.progressDot, { backgroundColor: s.color }]} />
+                    <Text style={styles.progressLabel}>{s.label}</Text>
                   </View>
-                ) : holError || holidays.length === 0 ? (
-                  <View style={styles.emptyWrap}>
-                    <Text style={styles.emptyText}>No holidays available</Text>
+                </View>
+              ))}
+            </View>
+          </View>
+
+          {/* ── Upcoming Holidays ── */}
+          <View style={styles.holidaySection}>
+            <View style={styles.sectionHeader}>
+              <View style={styles.holidayTitleRow}>
+                <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+                  <Rect x="3" y="4" width="18" height="18" rx="2" stroke={C.charcoal} strokeWidth="1.8" />
+                  <Path d="M16 2v4M8 2v4M3 10h18" stroke={C.charcoal} strokeWidth="1.8" strokeLinecap="round" />
+                  <Path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01" stroke={C.charcoal} strokeWidth="2" strokeLinecap="round" />
+                </Svg>
+                <Text style={styles.sectionTitle}>Upcoming Holidays</Text>
+                {upcomingHolidays.length > 0 && (
+                  <View style={styles.holidayCountBadge}>
+                    <Text style={styles.holidayCountText}>{upcomingHolidays.length}</Text>
                   </View>
-                ) : (
-                  holidays.map((item, idx) => (
-                    <View
-                      key={item.id}
-                      style={[styles.holRow, idx < holidays.length - 1 && styles.holRowBorder]}
-                    >
-                      <View style={styles.holDateBadge}>
-                        <Text style={styles.holDateDay}>
-                          {item.date.split(' ')[1]?.replace(',', '') ?? '--'}
-                        </Text>
-                        <Text style={styles.holDateMonth}>
-                          {item.date.split(' ')[0]?.toUpperCase() ?? ''}
-                        </Text>
+                )}
+              </View>
+              <TouchableOpacity activeOpacity={0.7} onPress={() => setShowHolidayModal(true)} style={styles.viewAllPill}>
+                <Text style={styles.viewAllPillText}>View All</Text>
+                <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
+                  <Path d="M9 6l6 6-6 6" stroke={C.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </Svg>
+              </TouchableOpacity>
+            </View>
+
+            {upcomingHolidays.length === 0 ? (
+              <View style={styles.holidayEmpty}>
+                <Svg width={40} height={40} viewBox="0 0 24 24" fill="none">
+                  <Rect x="3" y="4" width="18" height="18" rx="2" stroke={C.mist} strokeWidth="1.5" />
+                  <Path d="M16 2v4M8 2v4M3 10h18" stroke={C.mist} strokeWidth="1.5" strokeLinecap="round" />
+                  <Path d="M12 13v2M12 17h.01" stroke={C.softGray} strokeWidth="2" strokeLinecap="round" />
+                </Svg>
+                <Text style={styles.holidayEmptyText}>No upcoming holidays</Text>
+              </View>
+            ) : (
+              <FlatList
+                data={upcomingHolidays}
+                keyExtractor={(_, i) => String(i)}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.holidayScrollContent}
+                snapToInterval={width * 0.65 + 12}
+                decelerationRate="fast"
+                renderItem={({ item, index }) => {
+                  const d = new Date(item.date);
+                  const today = new Date();
+                  today.setHours(0, 0, 0, 0);
+                  const diffDays = Math.ceil((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                  const dayName = d.toLocaleDateString('en-IN', { weekday: 'short' });
+                  const dayNum = d.getDate();
+                  const monthName = d.toLocaleDateString('en-IN', { month: 'short' });
+                  const isFirst = index === 0;
+
+                  let badgeLabel: string;
+                  let badgeColor: string;
+                  let badgeBg: string;
+                  if (diffDays <= 0) { badgeLabel = 'Today'; badgeColor = '#D96060'; badgeBg = '#FEE2E2'; }
+                  else if (diffDays === 1) { badgeLabel = 'Tomorrow'; badgeColor = '#D97706'; badgeBg = '#FEF3C7'; }
+                  else if (diffDays <= 7) { badgeLabel = `In ${diffDays} days`; badgeColor = '#D97706'; badgeBg = '#FEF3C7'; }
+                  else { badgeLabel = monthName; badgeColor = C.midGray; badgeBg = '#F1F5F9'; }
+
+                  return (
+                    <View style={[styles.holidayCard, isFirst && styles.holidayCardFirst]}>
+                      <View style={styles.holidayCardTop}>
+                        <LinearGradient
+                          colors={isFirst ? (['#5D6ECC', '#7B8ADB'] as any) : (['#E2E8F0', '#F1F5F9'] as any)}
+                          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }}
+                          style={styles.holidayDateBoxSm}
+                        >
+                          <Text style={[styles.holidayDateDaySm, { color: isFirst ? '#fff' : C.midGray }]}>{dayNum}</Text>
+                          <Text style={[styles.holidayDateMonthSm, { color: isFirst ? 'rgba(255,255,255,0.75)' : C.softGray }]}>{monthName}</Text>
+                        </LinearGradient>
+                        <View style={[styles.holidayBadgeSm, { backgroundColor: badgeBg }]}>
+                          <Text style={[styles.holidayBadgeSmText, { color: badgeColor }]}>{badgeLabel}</Text>
+                        </View>
                       </View>
-                      <View style={styles.holInfo}>
-                        <Text style={styles.holName}>{item.name}</Text>
-                        <Text style={styles.holDay}>{item.day}</Text>
-                      </View>
-                      <View style={[
-                        styles.holTypePill,
-                        { backgroundColor: item.type === 'National' ? C.blueBg : C.amberBg },
-                      ]}>
-                        <Text style={[
-                          styles.holTypeText,
-                          { color: item.type === 'National' ? C.blue : C.amber },
-                        ]}>
-                          {item.type}
-                        </Text>
+                      <Text style={styles.holidayCardName} numberOfLines={2}>{item.name}</Text>
+                      <View style={styles.holidayCardMeta}>
+                        <Svg width={10} height={10} viewBox="0 0 24 24" fill="none">
+                          <Rect x="3" y="4" width="18" height="18" rx="2" stroke={C.softGray} strokeWidth="1.5" />
+                          <Path d="M16 2v4M8 2v4M3 10h18" stroke={C.softGray} strokeWidth="1.5" strokeLinecap="round" />
+                        </Svg>
+                        <Text style={styles.holidayCardDay}>{dayName}, {monthName} {dayNum}</Text>
                       </View>
                     </View>
-                  ))
-                )}
-              </>
+                  );
+                }}
+              />
             )}
           </View>
 
           <View style={{ height: 24 }} />
         </Animated.ScrollView>
-         </>
+        </>
       )}
 
-      {/* ── Enhanced Bottom Navigation ── */}
-      <View style={styles.bottomNav}>
-        {NAV_ITEMS.map(({ key, label, Icon }) => {
-          const active = activeTab === key;
-          const isCenter = key === 'request';
-
-          if (isCenter) {
+      {/* ── Bottom Navigation (5 tabs) ── */}
+      <View style={styles.bottomNavWrap}>
+        <View style={styles.bottomNav}>
+          {NAV_ITEMS.map(({ key, label, Icon }) => {
+            const active = activeTab === key;
             return (
               <TouchableOpacity
                 key={key}
                 style={styles.navItem}
                 onPress={() => setActiveTab(key)}
-                activeOpacity={0.8}
+                activeOpacity={0.75}
               >
-                {active && <View style={styles.navActiveIndicator} />}
-                <Icon color={active ? C.black : C.softGray} />
-                <Text style={[styles.navLabel, active && styles.navLabelActive]}>
-                  {label}
-                </Text>
+                {active ? (
+                  <View style={styles.navIconWrapActive}>
+                    <Icon color={C.blue} active />
+                  </View>
+                ) : (
+                  <View style={styles.navIconPadding}>
+                    <Icon color={C.softGray} />
+                  </View>
+                )}
+                <Text style={[styles.navLabel, active && styles.navLabelActive]}>{label}</Text>
               </TouchableOpacity>
             );
-          }
-
-          return (
-            <TouchableOpacity
-              key={key}
-              style={styles.navItem}
-              onPress={() => setActiveTab(key)}
-              activeOpacity={0.8}
-            >
-              {active && <View style={styles.navActiveIndicator} />}
-              <Icon color={active ? C.black : C.softGray} active={active} />
-              <Text style={[styles.navLabel, active && styles.navLabelActive]}>
-                {label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
+          })}
+        </View>
       </View>
+
+      {/* ── Upcoming Holidays Modal ── */}
+      <Modal transparent visible={showHolidayModal} animationType="slide" onRequestClose={() => setShowHolidayModal(false)}>
+        <View style={styles.hmOverlay}>
+          <TouchableOpacity style={styles.hmOverlayTouch} activeOpacity={1} onPress={() => setShowHolidayModal(false)} />
+          <View style={styles.hmSheet}>
+            <View style={styles.hmHandle} />
+            <View style={styles.hmHeader}>
+              <View style={styles.hmHeaderLeft}>
+                <View style={styles.hmIconWrap}>
+                  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+                    <Rect x="3" y="4" width="18" height="18" rx="2" stroke="#5D6ECC" strokeWidth="1.8" />
+                    <Path d="M16 2v4M8 2v4M3 10h18" stroke="#5D6ECC" strokeWidth="1.8" strokeLinecap="round" />
+                    <Path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01M16 18h.01" stroke="#5D6ECC" strokeWidth="2" strokeLinecap="round" />
+                  </Svg>
+                </View>
+                <View>
+                  <Text style={styles.hmTitle}>All Holidays</Text>
+                  <Text style={styles.hmSubtitle}>{allHolidays.length} holiday{allHolidays.length !== 1 ? 's' : ''}</Text>
+                </View>
+              </View>
+              <TouchableOpacity style={styles.hmCloseBtn} onPress={() => setShowHolidayModal(false)} activeOpacity={0.7}>
+                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                  <Path d="M18 6L6 18M6 6l12 12" stroke={C.midGray} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </Svg>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.hmDivider} />
+            {allHolidays.length === 0 ? (
+              <View style={styles.hmEmpty}>
+                <Svg width={48} height={48} viewBox="0 0 24 24" fill="none">
+                  <Rect x="3" y="4" width="18" height="18" rx="2" stroke={C.mist} strokeWidth="1.5" />
+                  <Path d="M16 2v4M8 2v4M3 10h18" stroke={C.mist} strokeWidth="1.5" strokeLinecap="round" />
+                  <Path d="M12 13v2M12 17h.01" stroke={C.softGray} strokeWidth="2" strokeLinecap="round" />
+                </Svg>
+                <Text style={styles.hmEmptyText}>No holidays found</Text>
+              </View>
+            ) : (
+              <FlatList
+                data={allHolidays}
+                keyExtractor={(_, i) => String(i)}
+                contentContainerStyle={{ paddingBottom: 16 }}
+                showsVerticalScrollIndicator={false}
+                renderItem={({ item }) => {
+                  const d = new Date(item.date);
+                  const today = new Date();
+                  today.setHours(0, 0, 0, 0);
+                  const diffDays = Math.ceil((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                  const dayName = d.toLocaleDateString('en-IN', { weekday: 'long' });
+                  const dayNum = d.getDate();
+                  const monthName = d.toLocaleDateString('en-IN', { month: 'short' });
+
+                  let badgeLabel: string;
+                  let badgeColor: string;
+                  let badgeBg: string;
+                  if (diffDays < 0) { badgeLabel = 'Ended'; badgeColor = C.midGray; badgeBg = '#F1F5F9'; }
+                  else if (diffDays === 0) { badgeLabel = 'Today'; badgeColor = '#D96060'; badgeBg = '#FEE2E2'; }
+                  else if (diffDays === 1) { badgeLabel = 'Tomorrow'; badgeColor = '#D97706'; badgeBg = '#FEF3C7'; }
+                  else if (diffDays <= 7) { badgeLabel = `In ${diffDays} days`; badgeColor = '#D97706'; badgeBg = '#FEF3C7'; }
+                  else { badgeLabel = `In ${diffDays} days`; badgeColor = C.midGray; badgeBg = '#F1F5F9'; }
+
+                  return (
+                    <View style={styles.hmItem}>
+                      <LinearGradient colors={['#5D6ECC', '#7B8ADB']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hmDateBox}>
+                        <Text style={styles.hmDateDay}>{dayNum}</Text>
+                        <Text style={styles.hmDateMonth}>{monthName}</Text>
+                      </LinearGradient>
+                      <View style={styles.hmItemInfo}>
+                        <Text style={styles.hmItemName}>{item.name}</Text>
+                        <Text style={styles.hmItemDay}>{dayName}</Text>
+                      </View>
+                      <View style={[styles.hmBadge, { backgroundColor: badgeBg }]}>
+                        <Text style={[styles.hmBadgeText, { color: badgeColor }]}>{badgeLabel}</Text>
+                      </View>
+                    </View>
+                  );
+                }}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Custom Date Picker Modal ── */}
+      <Modal transparent visible={showCustomDatePicker} animationType="fade" onRequestClose={() => setShowCustomDatePicker(false)}>
+        <View style={styles.cdOverlay}>
+          <TouchableOpacity style={styles.cdOverlayTouch} activeOpacity={1} onPress={() => setShowCustomDatePicker(false)} />
+          <View style={styles.cdCard}>
+            <Text style={styles.cdTitle}>Select Date</Text>
+            {Platform.OS === 'ios' ? (
+              <DateTimePicker
+                value={customPickedDate}
+                mode="date"
+                display="spinner"
+                onChange={(_e: DateTimePickerEvent, d?: Date) => {
+                  if (d) setCustomPickedDate(d);
+                }}
+              />
+            ) : (
+              <DateTimePicker
+                value={customPickedDate}
+                mode="date"
+                display="default"
+                onChange={(_e: DateTimePickerEvent, d?: Date) => {
+                  if (d) {
+                    setCustomPickedDate(d);
+                    setSelectedDate(d.getDate());
+                    setShowCustomDatePicker(false);
+                  } else {
+                    setShowCustomDatePicker(false);
+                  }
+                }}
+              />
+            )}
+            {Platform.OS === 'ios' && (
+            <View style={styles.cdActions}>
+              <TouchableOpacity style={styles.cdCancelBtn} onPress={() => setShowCustomDatePicker(false)}>
+                <Text style={styles.cdCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.cdDoneBtn} onPress={() => {
+                setSelectedDate(customPickedDate.getDate());
+                setShowCustomDatePicker(false);
+              }}>
+                <Text style={styles.cdDoneText}>Done</Text>
+              </TouchableOpacity>
+            </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Onboarding Tour ── */}
+      <OnboardingTour
+        visible={showTour}
+        onComplete={() => setShowTour(false)}
+      />
+
+      {/* ── Break History Bottom Sheet ── */}
+      <Modal transparent visible={breakSheetVisible} animationType="none" onRequestClose={() => { Animated.timing(breakSlideAnim, { toValue: 300, duration: 250, useNativeDriver: true }).start(() => setBreakSheetVisible(false)); }}>
+        <TouchableOpacity style={styles.bsOverlay} activeOpacity={1} onPress={() => { Animated.timing(breakSlideAnim, { toValue: 300, duration: 250, useNativeDriver: true }).start(() => setBreakSheetVisible(false)); }} />
+        <Animated.View style={[styles.bsSheet, { transform: [{ translateY: breakSlideAnim }] }]}>
+          <View style={styles.bsHandle} />
+          <Text style={styles.bsTitle}>Break History</Text>
+          {breaksLoading ? (
+            <View style={styles.bsContent}>
+              <ActivityIndicator size="large" color={C.blue} />
+              <Text style={styles.bsPlaceholder}>Loading breaks...</Text>
+            </View>
+          ) : breaksToday.length === 0 ? (
+            <View style={styles.bsContent}>
+              <Svg width={48} height={48} viewBox="0 0 24 24" fill="none">
+                <Circle cx="12" cy="12" r="10" stroke={C.softGray} strokeWidth="1.5" />
+                <Path d="M12 8v5M12 16h.01" stroke={C.softGray} strokeWidth="2" strokeLinecap="round" />
+              </Svg>
+              <Text style={[styles.bsPlaceholder, { marginTop: 12 }]}>No breaks taken today</Text>
+            </View>
+          ) : (
+            <FlatList
+              data={breaksToday}
+              keyExtractor={(item) => String(item.id)}
+              contentContainerStyle={{ paddingBottom: 8 }}
+              showsVerticalScrollIndicator={false}
+              renderItem={({ item }) => (
+                <View style={styles.breakItem}>
+                  <View style={styles.breakItemLeft}>
+                    <View style={styles.breakItemDot} />
+                    <View style={styles.breakItemInfo}>
+                      <Text style={styles.breakItemType}>{item.break_type || 'Break'}</Text>
+                      <Text style={styles.breakItemTime}>
+                        {item.break_start_formatted || item.break_start ? formatTimeFromISO(item.break_start) || item.break_start : '--:--'}
+                        {' - '}
+                        {item.break_end_formatted || item.break_end ? formatTimeFromISO(item.break_end) || item.break_end : 'Ongoing'}
+                      </Text>
+                    </View>
+                  </View>
+                  <View style={styles.breakItemRight}>
+                    <Text style={styles.breakItemDuration}>{calcBreakDuration(item.break_start, item.break_end)}</Text>
+                    <Text style={styles.breakItemDurationLabel}>duration</Text>
+                  </View>
+                </View>
+              )}
+            />
+          )}
+        </Animated.View>
+      </Modal>
+
+      {/* ── Punch Success Popup ── */}
+      {showPunchSuccess && (
+        <Animated.View style={[styles.successOverlay, { opacity: popupAnim }]}>
+          <Animated.View style={[styles.successBox, { transform: [{ scale: popupAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }] }]}>
+            <Svg width={40} height={40} viewBox="0 0 24 24" fill="none">
+              <Circle cx="12" cy="12" r="10" stroke="#2E9B6E" strokeWidth="2" fill="#D1FAE5" />
+              <Path d="M8 12l3 3 5-5" stroke="#2E9B6E" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </Svg>
+            <Text style={styles.successText}>{punchSuccessMsg}</Text>
+          </Animated.View>
+        </Animated.View>
+      )}
+
+      {/* ── Fetching Popup ── */}
+      <Animated.View
+        pointerEvents={showFetching ? 'auto' : 'none'}
+        style={[styles.successOverlay, { opacity: fetchingAnim }]}
+      >
+        <Animated.View
+          style={[
+            styles.fetchingBox,
+            {
+              transform: [
+                {
+                  scale: fetchingAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [0.7, 1],
+                  }),
+                },
+              ],
+            },
+          ]}
+        >
+          <FetchingGif />
+          <Text style={styles.fetchingText}>{fetchingMsg}</Text>
+          <Text style={styles.fetchingSubText}>Fetching your exact location...</Text>
+        </Animated.View>
+      </Animated.View>
+
+      {/* ── Custom Error Popup ── */}
+      {showErrorPopup && (
+        <Animated.View style={[styles.successOverlay, { opacity: errorPopupAnim }]}>
+          <Animated.View style={[styles.successBox, { transform: [{ scale: errorPopupAnim.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }] }]}>
+            <Svg width={40} height={40} viewBox="0 0 24 24" fill="none">
+              <Circle cx="12" cy="12" r="10" stroke="#D96060" strokeWidth="2" fill="#FEE2E2" />
+              <Path d="M15 9l-6 6M9 9l6 6" stroke="#D96060" strokeWidth="2" strokeLinecap="round" />
+            </Svg>
+            <Text style={styles.errorTitle}>{errorTitle}</Text>
+            <Text style={styles.errorMsg}>{errorMsg}</Text>
+            <TouchableOpacity style={styles.errorDismissBtn} onPress={dismissErrorPopup} activeOpacity={0.8}>
+              <Text style={styles.errorDismissText}>OK</Text>
+            </TouchableOpacity>
+          </Animated.View>
+        </Animated.View>
+      )}
     </SafeAreaView>
   );
 };
 
-// ── Styles ────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: C.white,
-  },
+  safe: { flex: 1, backgroundColor: C.offWhite },
+  scroll: { flex: 1, backgroundColor: C.offWhite },
+  scrollContent: { paddingTop: 4, paddingBottom: 16 },
 
-  scroll: {
-    flex: 1,
-    backgroundColor: C.white,
-  },
-  scrollContent: {
-    paddingBottom: 12,
-     paddingTop: 22,
-  },
-
-  // ── Greeting Banner ──
- greetingBanner: {
-  backgroundColor: C.white,
-  paddingHorizontal: 12,
-  paddingTop: Platform.OS === 'ios' ? 8 : 8,
-  paddingBottom: 16,
-  marginBottom: 0,
-},
-greetingTopRow: {
-  flexDirection: 'row',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  marginBottom: 6,
-},
-  greetingLabel: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: C.midGray,
-    letterSpacing: 1.5,
-    marginBottom: 2,
-  },
-greetingName: {
-  fontSize: 20,
-  fontWeight: '900',
-  color: C.blue,
-  letterSpacing: 2,
-  flexShrink: 1,
-  marginTop: 0,
-},
-   logoutBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+  // ── Header ──
+  header: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 10,
+  },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
+  avatarWrap: { position: 'relative' },
+  avatar: {
+    width: 52, height: 52, borderRadius: 26,
+    backgroundColor: C.white,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  avatarText: { fontSize: 20, fontWeight: '700', color: C.charcoal },
+  onlineDot: {
+    position: 'absolute', bottom: 0, right: 0,
+    width: 12, height: 12, borderRadius: 6,
+    backgroundColor: C.green,
+    borderWidth: 2, borderColor: '#fff',
+  },
+  userName: { fontSize: 16, fontWeight: '700', color: C.charcoal, letterSpacing: -0.3, maxWidth: width * 0.5 },
+  userMeta: { fontSize: 11, color: C.softGray, marginTop: 1 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  logoutBtn: {
+    width: 40, height: 40, borderRadius: 12,
+    backgroundColor: C.white,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: '#000', shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04, shadowRadius: 6, elevation: 1,
   },
 
-  // ── Punch Card ──
-  punchCard: {
-    backgroundColor: C.white,
-    borderRadius: Platform.OS === 'ios' ? 16 : 8,
-    borderWidth: 1,
-    borderColor: C.mist,
+  // ── Hero Banner (sliding) ──
+  heroBannerWrap: {
     marginHorizontal: 16,
-    marginTop: 0,
-    paddingHorizontal: 20,
-    paddingTop: 14,
-    paddingBottom: 14,
+    marginBottom: 16,
+  },
+  heroBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#EEF2FF',
+    borderRadius: 16,
+    width: width - 32,
+    paddingVertical: 1,
+    paddingLeft: 20,
+    paddingRight: 12,
+    overflow: 'hidden',
+  },
+  heroContent: { flex: 1 },
+  heroGreeting: { fontSize: 16, fontWeight: '700', color: C.charcoal },
+  heroSubtext: { fontSize: 13, color: C.midGray, marginTop: 4 },
+  heroImage: { width: 106, height: 106, resizeMode: 'contain', marginBottom: 0 },
+  bannerDots: {
+    flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
+    marginTop: 6, gap: 6,
+  },
+  bannerDot: {
+    width: 6, height: 6, borderRadius: 3,
+    backgroundColor: C.mist,
+  },
+  bannerDotActive: {
+    backgroundColor: C.blue, width: 18, borderRadius: 3,
+  },
+
+  // ── Punch Actions ──
+  punchRow: {
+    flexDirection: 'row',
+    gap: 12,
+    paddingHorizontal: 16,
+    marginBottom: 20,
+  },
+  punchInCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    shadowColor: '#3E8F87',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  punchOutCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    shadowColor: '#D96060',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  punchCardIcon: {
+    width: 40, height: 40, borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  punchCardTextWrap: {},
+  punchCardLabel: { fontSize: 10, fontWeight: '700', color: 'rgba(255,255,255,0.85)', letterSpacing: 0.5, textTransform: 'uppercase' },
+  punchCardTime: { fontSize: 14, fontWeight: '700', color: '#fff', marginTop: 2 },
+  punchOutCardEnlarged: {
+    flexDirection: 'column',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 10,
+  },
+  punchCardIconEnlarged: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+  },
+  punchCardTextWrapCentered: {
+    alignItems: 'center',
+  },
+
+  // ── My Attendance ──
+  attendanceSection: {
+    marginHorizontal: 16,
+    marginBottom: 20,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 14,
-    shadowColor: C.black,
+  },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: C.charcoal },
+  monthPicker: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+  },
+  viewBreaksBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 2,
+  },
+  monthPickerText: { fontSize: 13, fontWeight: '600', color: C.midGray },
+
+  // ── Date Picker ──
+  dateScrollContent: { gap: 8, paddingBottom: 4 },
+  dateItem: {
+    minWidth: 46,
+    backgroundColor: C.white,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  dateItemActive: {
+    borderColor: C.blue,
+    borderWidth: 1.5,
+    shadowColor: C.blue,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
+    shadowOpacity: 0.1,
     shadowRadius: 6,
     elevation: 2,
   },
-  punchTimesRow: {
+  dateItemWeekend: {},
+
+  dateItemDay: { fontSize: 14, fontWeight: '700', color: C.charcoal },
+  dateItemDayActive: { color: C.blue },
+  dateItemDayWeekend: {},
+  dateItemName: { fontSize: 9, fontWeight: '500', color: C.softGray, marginTop: 2, textTransform: 'uppercase' },
+  dateItemNameActive: { color: C.blue, fontWeight: '700' },
+
+  // ── Attendance Grid ──
+  attendanceGrid: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
+    gap: 10,
+    marginTop: 12,
   },
-  punchDivider: {
-    width: 1,
-    height: 34,
-    backgroundColor: C.mist,
-  },
-  punchTimeCol: {
-    alignItems: 'flex-start',
-    gap: 3,
+  attCard: {
     flex: 1,
+    backgroundColor: C.white,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
   },
-  punchTimeLabel: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: C.softGray,
-    letterSpacing: 1.4,
+  attCardIconWrap: {
+    width: 32, height: 32, borderRadius: 16,
+    backgroundColor: C.green,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: 14,
   },
-  punchTimeValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    letterSpacing: -0.5,
+  attCardLabel: { fontSize: 10, fontWeight: '500', color: C.midGray },
+  attCardValue: { fontSize: 13, fontWeight: '700', marginTop: 4 },
+  attCardValueActive: { color: C.charcoal },
+  attCardValueMuted: { color: '#D1D5DB' },
+  attCardBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: C.white,
+    paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: 20,
+    borderWidth: 1, borderColor: '#F1F5F9',
+    marginTop: 10,
+    alignSelf: 'flex-start',
   },
-  punchBtn: {
+  attCardBadgeDot: { width: 6, height: 6, borderRadius: 3 },
+  attCardBadgeText: { fontSize: 8, fontWeight: '700' },
+
+  // ── Request Section ──
+  requestSection: {
+    marginHorizontal: 16,
+    marginBottom: 20,
+  },
+  addRequestBtn: {
+    width: 32, height: 32, borderRadius: 16,
     backgroundColor: C.blue,
-    borderRadius: Platform.OS === 'ios' ? 10 : 8,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: 'center', justifyContent: 'center',
     shadowColor: C.blue,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
     elevation: 3,
   },
-  punchBtnOut: {
-    backgroundColor: C.red,
-    shadowColor: C.red,
-  },
-  punchBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: C.white,
-    letterSpacing: 0.3,
-  },
-
-  // ── Info Section ──
-  infoSection: {
-    paddingHorizontal: 16,
-  },
-
-  toggleBar: {
+  requestGrid: {
     flexDirection: 'row',
-    backgroundColor: C.white,
-    borderRadius: Platform.OS === 'ios' ? 50 : 24,
-    padding: 4,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: C.mist,
+    gap: 8,
   },
-  toggleBtn: {
+  requestCard: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
+    padding: 12,
+    alignItems: 'flex-start',
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  requestCardIcon: {
+    width: 24, height: 24, borderRadius: 6,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: 10,
+  },
+  requestCardCount: { fontSize: 18, fontWeight: '700', color: C.charcoal },
+  requestCardLabel: { fontSize: 9, fontWeight: '500', color: C.softGray, marginTop: 2 },
+
+  // ── Work Days Progress ──
+  workDaysSection: {
+    marginHorizontal: 16,
+    marginBottom: 20,
+  },
+  yearPicker: {
+    backgroundColor: C.white,
+    paddingHorizontal: 12, paddingVertical: 6,
+    borderRadius: 20,
+    shadowColor: '#000', shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04, shadowRadius: 4, elevation: 1,
+  },
+  yearPickerText: { fontSize: 10, fontWeight: '700', color: C.midGray },
+  progressRow: {
+    flexDirection: 'row',
+    gap: 8,
+    backgroundColor: '#f9fafe',
+    borderRadius: 14,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  progressItem: {
     flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
-    borderRadius: 50,
+    gap: 6,
   },
-  toggleBtnActive: {
-    backgroundColor: C.black,
+  progressValue: {
+    fontSize: 22,
+    fontWeight: '800',
   },
-  toggleBtnText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: C.softGray,
-    letterSpacing: 0.8,
+  progressLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
   },
-  toggleBtnTextActive: {
-    color: C.white,
-  },
+  progressDot: { width: 6, height: 6, borderRadius: 3 },
+  progressLabel: { fontSize: 9, fontWeight: '700', color: C.charcoal },
 
-  loadingWrap: {
-    paddingVertical: 32,
-    alignItems: 'center',
+  // ── Upcoming Holidays ──
+  holidaySection: {
+    marginHorizontal: 16,
+    marginBottom: 20,
   },
-  emptyWrap: {
-    paddingVertical: 32,
+  holidayTitleRow: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
-  emptyText: {
+  holidayCountBadge: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  holidayCountText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: C.blue,
+  },
+  viewAllPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  viewAllPillText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.midGray,
+  },
+  holidayEmpty: {
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#f9fafe',
+    borderRadius: 16,
+    paddingVertical: 32,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  holidayEmptyText: {
     fontSize: 13,
     color: C.softGray,
   },
-
-  annoCard: {
-    paddingVertical: 16,
-    backgroundColor: C.white,
-    borderRadius: Platform.OS === 'ios' ? 12 : 8,
-    marginBottom: 8,
-    paddingHorizontal: 16,
-    shadowColor: C.black,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
+  holidayScrollContent: {
+    gap: 12,
+    paddingLeft: 4,
+    paddingRight: 16,
+    paddingBottom: 4,
   },
-  annoCardBorder: {
-    // using card style instead of border
+  holidayCard: {
+    width: width * 0.72,
+    backgroundColor: '#EEF2FF',
+    borderRadius: 16,
+    padding: 12,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#E0E7FF',
   },
-  annoMeta: {
+  holidayCardFirst: {
+    backgroundColor: '#DEE4FF',
+    borderColor: '#C7D2FE',
+  },
+  holidayCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
   },
-  annoTagPill: {
-    borderRadius: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  annoTagText: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.6,
-  },
-  annoTime: {
-    fontSize: 11,
-    color: C.softGray,
-    fontWeight: '500',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  annoTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: C.black,
-    lineHeight: 21,
-    marginBottom: 5,
-  },
-  annoBody: {
-    fontSize: 13,
-    color: C.midGray,
-    lineHeight: 19,
-  },
-
-  holRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    gap: 14,
-    backgroundColor: C.white,
-    borderRadius: Platform.OS === 'ios' ? 12 : 8,
-    marginBottom: 8,
-    shadowColor: C.black,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  holRowBorder: {
-    // using card style
-  },
-  holDateBadge: {
-    width: 44,
-    height: 44,
-    borderRadius: 11,
-    backgroundColor: C.blueBg,
+  holidayDateBoxSm: {
+    width: 40,
+    height: 42,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  holDateDay: {
-    fontSize: 15,
+  holidayDateDaySm: {
+    fontSize: 14,
     fontWeight: '800',
-    color: C.blue,
-    lineHeight: 17,
+    lineHeight: 16,
   },
-  holDateMonth: {
+  holidayDateMonthSm: {
     fontSize: 8,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    marginTop: 0,
+  },
+  holidayBadgeSm: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  holidayBadgeSmText: {
+    fontSize: 10,
     fontWeight: '700',
-    color: C.blueLight,
-    letterSpacing: 0.5,
   },
-  holInfo: {
-    flex: 1,
-  },
-  holName: {
+  holidayCardName: {
     fontSize: 13,
     fontWeight: '700',
-    color: C.black,
-    marginBottom: 2,
+    color: C.charcoal,
+    lineHeight: 16,
   },
-  holDay: {
+  holidayCardMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  holidayCardDay: {
     fontSize: 11,
     color: C.midGray,
-    fontWeight: '500',
-  },
-  holTypePill: {
-    borderRadius: 6,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-  },
-  holTypeText: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.4,
   },
 
-  // ── Bottom Navigation (Enhanced) ──
+  // ── Holiday Modal ──
+  hmOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  hmOverlayTouch: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+  },
+  hmSheet: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+    maxHeight: '75%',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 20,
+  },
+  hmHandle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#D1D5DB',
+    alignSelf: 'center',
+    marginTop: 10,
+    marginBottom: 6,
+  },
+  hmHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+  },
+  hmHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  hmIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hmCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hmDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
+    marginBottom: 4,
+  },
+  hmTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: C.charcoal,
+  },
+  hmSubtitle: {
+    fontSize: 12,
+    color: C.midGray,
+    marginTop: 1,
+  },
+  hmEmpty: {
+    alignItems: 'center',
+    paddingVertical: 48,
+    gap: 12,
+  },
+  hmEmptyText: {
+    fontSize: 14,
+    color: C.softGray,
+  },
+  hmItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 4,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F8FAFC',
+  },
+  hmDateBox: {
+    width: 54,
+    height: 58,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hmDateDay: {
+    fontSize: 19,
+    fontWeight: '800',
+    color: '#fff',
+    lineHeight: 20,
+  },
+  hmDateMonth: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: 'rgba(255,255,255,0.75)',
+    textTransform: 'uppercase',
+    marginTop: 1,
+  },
+  hmItemInfo: {
+    flex: 1,
+  },
+  hmItemName: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.charcoal,
+  },
+  hmItemDay: {
+    fontSize: 12,
+    color: C.midGray,
+    marginTop: 2,
+  },
+  hmBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  hmBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  // ── Bottom Nav ──
+  bottomNavWrap: {
+    paddingHorizontal: 16,
+    paddingBottom: Platform.OS === 'ios' ? 8 : 10,
+    paddingTop: 8,
+  },
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: C.white,
-    borderTopWidth: 1,
-    borderTopColor: C.mist,
-    paddingBottom: Platform.OS === 'ios' ? 1 : 6,
-    paddingTop: 1,
+    borderRadius: 20,
+    paddingVertical: 8,
     paddingHorizontal: 8,
-    alignItems: 'flex-end',
-     marginTop: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 8,
+  },
+  navItem: { flex: 1, alignItems: 'center', gap: 4, paddingVertical: 4 },
+  navIconWrapActive: {
+    width: 44, height: 36, borderRadius: 18,
+    backgroundColor: '#EEF2FF',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  navIconPadding: { paddingVertical: 6 },
+  navLabel: { fontSize: 10, fontWeight: '500', color: C.softGray },
+  navLabelActive: { color: C.blue, fontWeight: '700' },
 
-  },
-  navItem: {
-    flex: 1,
+  // ── Success Popup ──
+  successOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: 4,
-    paddingBottom: 2,
-    gap: 3,
-    position: 'relative',
+    backgroundColor: 'rgba(0,0,0,0.25)',
+    zIndex: 999,
   },
-  navItemCenter: {
-    flex: 1,
+  successBox: {
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    paddingVertical: 28,
+    paddingHorizontal: 36,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingBottom: Platform.OS === 'ios' ? 2 : 2,
-  },
-  navCenterBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: Platform.OS === 'ios' ? 14 : 24,
-    backgroundColor: C.charcoal,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 2,
-    shadowColor: C.black,
-    shadowOffset: { width: 0, height: 3 },
+    gap: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.15,
-    shadowRadius: 6,
-    elevation: 4,
+    shadowRadius: 16,
+    elevation: 10,
   },
-  navCenterBtnActive: {
-    backgroundColor: C.black,
-    shadowColor: C.black,
-    shadowOpacity: 0.25,
+  successText: { fontSize: 16, fontWeight: '700', color: C.charcoal, textAlign: 'center' },
+  fetchingBox: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingVertical: 32,
+    paddingHorizontal: 40,
+    alignItems: 'center',
+    gap: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
   },
-  navActiveIndicator: {
+  fetchingText: { fontSize: 16, fontWeight: '700', color: C.charcoal, textAlign: 'center' },
+  fetchingSubText: { fontSize: 12, color: C.softGray, textAlign: 'center', marginTop: -8 },
+  errorTitle: { fontSize: 17, fontWeight: '700', color: C.charcoal, textAlign: 'center', marginTop: 8 },
+  errorMsg: { fontSize: 13, color: C.midGray, textAlign: 'center', marginTop: 4, lineHeight: 18 },
+  errorDismissBtn: {
+    marginTop: 16,
+    backgroundColor: C.blue,
+    paddingHorizontal: 32,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  errorDismissText: { fontSize: 14, fontWeight: '600', color: '#fff' },
+
+  // ── Break History Bottom Sheet ──
+  bsOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+  },
+  bsSheet: {
     position: 'absolute',
-    top: 0,
-    width: 18,
-    height: 2.5,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingHorizontal: 20,
+    paddingBottom: Platform.OS === 'ios' ? 34 : 20,
+    maxHeight: '60%',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 20,
+  },
+  bsHandle: {
+    width: 36,
+    height: 4,
     borderRadius: 2,
-    backgroundColor: C.black,
+    backgroundColor: '#D1D5DB',
+    alignSelf: 'center',
+    marginTop: 10,
+    marginBottom: 14,
   },
-  navLabel: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: C.softGray,
-    letterSpacing: 0.3,
+  bsTitle: { fontSize: 17, fontWeight: '700', color: C.charcoal, marginBottom: 12 },
+  bsContent: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 30 },
+  bsPlaceholder: { fontSize: 14, color: C.softGray },
+  breakItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    paddingHorizontal: 4,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
   },
-  navLabelActive: {
-    color: C.black,
-    fontWeight: '700',
+  breakItemLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
+  breakItemDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: C.blue,
+  },
+  breakItemInfo: { flex: 1 },
+  breakItemType: { fontSize: 14, fontWeight: '600', color: C.charcoal },
+  breakItemTime: { fontSize: 12, color: C.midGray, marginTop: 2 },
+  breakItemRight: { alignItems: 'flex-end' },
+  breakItemDuration: { fontSize: 14, fontWeight: '700', color: C.charcoal },
+  breakItemDurationLabel: { fontSize: 10, color: C.softGray, marginTop: 1 },
+  breakBorderBase: {
+    position: 'absolute',
+    top: -2, left: -2, right: -2, bottom: -2,
+    borderRadius: 16,
+    borderWidth: 1.5,
+  },
+
+
+  // ── Custom Date Picker ──
+  customDatePill: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 46,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  cdOverlay: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  cdOverlayTouch: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+  },
+  cdCard: {
+    width: '100%',
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 12,
+  },
+  cdTitle: { fontSize: 17, fontWeight: '700', color: C.charcoal, marginBottom: 12 },
+  cdActions: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 16,
+    width: '100%',
+  },
+  cdCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: C.mist,
+    alignItems: 'center',
+  },
+  cdCancelText: { fontSize: 14, fontWeight: '600', color: C.midGray },
+  cdDoneBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: C.blue,
+    alignItems: 'center',
+  },
+  cdDoneText: { fontSize: 14, fontWeight: '600', color: '#fff' },
+
+  // ── Placeholder / Construction ──
+  placeholderScreen: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.offWhite,
+  },
+  constructionImage: {
+    width: 400,
+    height: 400,
+    resizeMode: 'contain',
   },
 });
 

@@ -1,178 +1,162 @@
 import React, { useState, useReducer, useRef, useEffect } from 'react';
 import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  StatusBar,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  ActivityIndicator,
-  Animated,
+  View, Text, TextInput, TouchableOpacity, StyleSheet,
+  StatusBar, KeyboardAvoidingView,
+  ActivityIndicator, Animated, Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth } from '../utils/auth';
+import { License, LicenseEntry } from '../utils/license';
 
 const STORAGE_KEY_CLIENT_ID = '@hrms_client_id';
 
-// ── Colors ───────────────────────────────────────────────────
-const C = Platform.select({
-  ios: {
-    black:    '#0A0A0A',
-    gray900:  '#111111',
-    gray600:  '#6B7280',
-    gray400:  '#9CA3AF',
-    gray200:  '#E5E7EB',
-    gray100:  '#F3F4F6',
-    white:    '#FFFFFF',
-    blue:     '#2563EB',
-    blueDark: '#1D4ED8',
-    red:      '#DC2626',
-    border:   '#E5E7EB',
-    bg:       '#F1F1F1',
-  },
-  android: {
-    black:    '#000000',
-    gray900:  '#212121',
-    gray600:  '#757575',
-    gray400:  '#BDBDBD',
-    gray200:  '#EEEEEE',
-    gray100:  '#F5F5F5',
-    white:    '#FFFFFF',
-    blue:     '#1976D2',
-    blueDark: '#1565C0',
-    red:      '#D32F2F',
-    border:   '#E0E0E0',
-    bg:       '#FAFAFA',
-  },
-  default: {
-    black:    '#0A0A0A',
-    gray900:  '#111111',
-    gray600:  '#6B7280',
-    gray400:  '#9CA3AF',
-    gray200:  '#E5E7EB',
-    gray100:  '#F3F4F6',
-    white:    '#FFFFFF',
-    blue:     '#2563EB',
-    blueDark: '#1D4ED8',
-    red:      '#DC2626',
-    border:   '#E5E7EB',
-    bg:       '#F1F1F1',
-  },
-});
+// ── Colors — same tokens as homescreen ───────────────────────
+const C = {
+  black:    '#0A0A0A',
+  charcoal: '#1A1A1A',
+  midGray:  '#6B7280',
+  softGray: '#9CA3AF',
+  mist:     '#E5E7EB',
+  offWhite: '#F7F8FA',
+  white:    '#FFFFFF',
+  blue:     '#2563EB',
+  blueBg:   '#EFF4FF',
+  red:      '#DC2626',
+};
 
-// ── Eye Icons ─────────────────────────────────────────────────
+// ── Icons ─────────────────────────────────────────────────────
 const EyeIcon = () => (
-  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-    <Path d="M1 12C1 12 5 4 12 4C19 4 23 12 23 12C23 12 19 20 12 20C5 20 1 12 1 12Z" stroke={C.gray600} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Circle cx="12" cy="12" r="3" stroke={C.gray600} strokeWidth="1.8" />
+  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+    <Path d="M1 12C1 12 5 4 12 4C19 4 23 12 23 12C23 12 19 20 12 20C5 20 1 12 1 12Z"
+      stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Circle cx="12" cy="12" r="3" stroke={C.softGray} strokeWidth="1.8" />
   </Svg>
 );
 
 const EyeOffIcon = () => (
-  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-    <Path d="M17.94 17.94A10.07 10.07 0 0112 20C5 20 1 12 1 12A18.45 18.45 0 015.06 5.06M9.9 4.24A9.12 9.12 0 0112 4C19 4 23 12 23 12A18.5 18.5 0 0121.94 14.97M14.12 14.12A3 3 0 119.88 9.88" stroke={C.gray600} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Path d="M1 1L23 23" stroke={C.gray600} strokeWidth="1.8" strokeLinecap="round" />
-  </Svg>
-);
-
-// ── SSO Icon ─────────────────────────────────────────────────
-const SsoIcon = () => (
   <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-    <Rect x="3" y="3" width="8" height="8" rx="1" stroke={C.black} strokeWidth="1.8" />
-    <Rect x="13" y="3" width="8" height="8" rx="1" stroke={C.black} strokeWidth="1.8" />
-    <Rect x="3" y="13" width="8" height="8" rx="1" stroke={C.black} strokeWidth="1.8" />
-    <Rect x="13" y="13" width="8" height="8" rx="1" stroke={C.black} strokeWidth="1.8" />
+    <Path d="M17.94 17.94A10.07 10.07 0 0112 20C5 20 1 12 1 12A18.45 18.45 0 015.06 5.06M9.9 4.24A9.12 9.12 0 0112 4C19 4 23 12 23 12A18.5 18.5 0 0121.94 14.97M14.12 14.12A3 3 0 119.88 9.88"
+      stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M1 1L23 23" stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
-// ── Biometric Icon ────────────────────────────────────────────
-const BiometricIcon = () => (
-  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-    <Path d="M12 2C9.5 2 7.5 3 6 4.5" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M18 4.5C16.5 3 14.5 2 12 2" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M4 8.5C3.4 9.6 3 10.8 3 12" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M21 12c0-1.2-.4-2.4-1-3.5" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M7 12c0-2.8 2.2-5 5-5s5 2.2 5 5" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M9 12c0-1.7 1.3-3 3-3s3 1.3 3 3c0 2-1 4-3 6" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M12 12v2" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M5 19.5C6.5 21.2 9 22 12 22c3 0 5.5-.8 7-2.5" stroke={C.black} strokeWidth="1.8" strokeLinecap="round" />
+const UserIcon = () => (
+  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="8" r="4" stroke={C.softGray} strokeWidth="1.8" />
+    <Path d="M4 20c0-4 3.582-7 8-7s8 3 8 7" stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
-// ── Screen ───────────────────────────────────────────────────
+const LockIcon = () => (
+  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="11" width="18" height="11" rx="2" stroke={C.softGray} strokeWidth="1.8" />
+    <Path d="M7 11V7a5 5 0 0 1 10 0v4" stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const BuildingIcon = () => (
+  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="3" width="18" height="18" rx="2" stroke={C.softGray} strokeWidth="1.8" />
+    <Path d="M9 3v18M15 3v18M3 9h18M3 15h18" stroke={C.softGray} strokeWidth="1.5" strokeLinecap="round" />
+  </Svg>
+);
+
+const EditIcon = () => (
+  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+    <Path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"
+      stroke={C.blue} strokeWidth="1.8" strokeLinecap="round" />
+    <Path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"
+      stroke={C.blue} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+// ── Screen ────────────────────────────────────────────────────
 const LoginScreen = ({ navigation }: { navigation?: any }) => {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [username, setUsername]         = useState('');
+  const [password, setPassword]         = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const [clientId, setClientId] = useState('');
+  const [loginError, setLoginError]     = useState<string | null>(null);
+  const [loading, setLoading]           = useState(false);
+  const [clientId, setClientId]         = useState('');
   const [savedClientId, setSavedClientId] = useState<string | null>(null);
   const [showChangeClientId, setShowChangeClientId] = useState(false);
+  const [licenses, setLicenses]                     = useState<LicenseEntry[]>([]);
+  const [showLicensePicker, setShowLicensePicker]   = useState(false);
 
-  // Ref-based focus — no setState on focus to prevent instant-blur bug
   const focusedField = useRef<'clientId' | 'username' | 'password' | null>(null);
   const [, forceUpdate] = useReducer(x => x + 1, 0);
-
-  const clientIdRef = useRef<TextInput>(null);
-  const usernameRef = useRef<TextInput>(null);
-  const passwordRef = useRef<TextInput>(null);
-
-  const scaleBtn = useRef(new Animated.Value(1)).current;
+  const clientIdRef  = useRef<TextInput>(null);
+  const usernameRef  = useRef<TextInput>(null);
+  const passwordRef  = useRef<TextInput>(null);
+  const scaleBtn     = useRef(new Animated.Value(1)).current;
+  const fadeAnim     = useRef(new Animated.Value(0)).current;
+  const slideAnim    = useRef(new Animated.Value(24)).current;
 
   useEffect(() => {
+    Animated.parallel([
+      Animated.timing(fadeAnim,  { toValue: 1, duration: 500, useNativeDriver: true }),
+      Animated.timing(slideAnim, { toValue: 0, duration: 480, useNativeDriver: true }),
+    ]).start();
     (async () => {
       try {
         const stored = await AsyncStorage.getItem(STORAGE_KEY_CLIENT_ID);
         if (stored) setSavedClientId(stored);
-      } catch (e) {
-        console.warn('[ClientID] Failed to load:', e);
+      } catch {}
+      const allLicenses = License.getAllLicenses();
+      setLicenses(allLicenses);
+      const activeIdx = License.getActiveIndex();
+      if (allLicenses.length > 0 && activeIdx >= 0) {
+        setSavedClientId(allLicenses[activeIdx].clientId);
+        setShowChangeClientId(false);
       }
     })();
   }, []);
 
-  const resolvedClientId: string = showChangeClientId
+  const resolvedClientId = showChangeClientId
     ? clientId.trim()
     : (savedClientId ?? clientId.trim());
 
   const handleLogin = async () => {
     if (!username || !password || !resolvedClientId) return;
-
     Animated.sequence([
       Animated.timing(scaleBtn, { toValue: 0.97, duration: 80, useNativeDriver: true }),
-      Animated.timing(scaleBtn, { toValue: 1, duration: 80, useNativeDriver: true }),
+      Animated.timing(scaleBtn, { toValue: 1,    duration: 80, useNativeDriver: true }),
     ]).start();
+
+    if (
+      username === 'demo@trellisco.app' &&
+      password === 'demo@2026' &&
+      resolvedClientId.toUpperCase() === License.getDemoClientId()
+    ) {
+      setLoading(true);
+      await new Promise(r => setTimeout(r, 600));
+      Auth.setDemoMode();
+      setLoading(false);
+      navigation?.reset({ index: 1, routes: [{ name: 'Login' }, { name: 'Home' }] });
+      return;
+    }
 
     setLoading(true);
     setLoginError(null);
-
     try {
-      const response = await fetch('https://hrms.imcbs.com/api/login/', {
+      const response = await fetch('https://trellisco.in/api/login/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password, client_id: resolvedClientId }),
       });
       const data = await response.json();
-
       if (!response.ok) {
         setLoginError(data?.detail || data?.message || data?.non_field_errors?.[0] || `Login failed (${response.status})`);
         return;
       }
-
       try {
         await AsyncStorage.setItem(STORAGE_KEY_CLIENT_ID, resolvedClientId);
         setSavedClientId(resolvedClientId);
         setShowChangeClientId(false);
-      } catch (e) {
-        console.warn('[ClientID] Failed to save:', e);
-      }
-
+      } catch {}
       const token = data?.access;
       if (token) {
         Auth.setTokens(token, data?.refresh ?? '', {
@@ -180,7 +164,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
           role: data?.role ?? '',
         });
       }
-      navigation?.navigate('Home');
+      navigation?.reset({ index: 1, routes: [{ name: 'Login' }, { name: 'Home' }] });
     } catch (err: any) {
       setLoginError('Network error: ' + err.message);
     } finally {
@@ -190,112 +174,165 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
 
   const needsClientId = !savedClientId || showChangeClientId;
   const canLogin = username.length > 0 && password.length > 0 && resolvedClientId.length > 0;
-
   const isClientFocused = focusedField.current === 'clientId';
   const isUserFocused   = focusedField.current === 'username';
   const isPassFocused   = focusedField.current === 'password';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <StatusBar barStyle="dark-content" backgroundColor={C.white} />
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <View style={styles.centeredContainer}>
+          {/* ── Brand Header ── */}
+          <Animated.View style={[styles.welcomeWrap, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}>
+            <View style={styles.brandRow}>
+              <Image source={require('../../assets/trelogin.png')} style={styles.logoImage} />
+            </View>
+            <Text style={styles.welcomeSub}>Enter your workspace credentials</Text>
+          </Animated.View>
 
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scroll}
-          keyboardShouldPersistTaps="always"
-          showsVerticalScrollIndicator={false}
-          bounces={false}
-        >
-          {/* ── Top bar ── */}
-          <View style={styles.topBar}>
-            <Text style={styles.brandText}>
-              Trellis<Text style={styles.brandTextBlue}>CO</Text>
-            </Text>
-          </View>
+          {/* ── Form Card ── */}
+          <Animated.View style={[styles.card, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}>
 
-          {/* ── Card ── */}
-          <View style={styles.card}>
-            <Text style={styles.title}>Secure Sign In</Text>
-            <Text style={styles.subtitle}>Enter your workspace credentials to continue.</Text>
+            {/* ── Active License Selector ── */}
+            {licenses.length > 1 ? (
+              <View style={styles.licenseActiveWrap}>
+                <TouchableOpacity style={styles.licenseActiveRow} onPress={() => setShowLicensePicker(!showLicensePicker)} activeOpacity={0.7}>
+                  <View style={styles.licenseActiveLeft}>
+                    <Text style={styles.licenseActiveLabel}>Active License</Text>
+                    <Text style={styles.licenseActiveValue} numberOfLines={1}>
+                      {License.getClientId() ?? 'Not set'}
+                    </Text>
+                  </View>
+                  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                    <Path d={showLicensePicker ? "M18 15l-6-6-6 6" : "M6 9l6 6 6-6"} stroke={C.midGray} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </Svg>
+                </TouchableOpacity>
+                {showLicensePicker && (
+                  <View style={styles.licenseDropdown}>
+                    {licenses.map((lic, idx) => {
+                      const isActive = idx === License.getActiveIndex();
+                      return (
+                        <TouchableOpacity
+                          key={idx}
+                          style={[styles.licenseOption, isActive && styles.licenseOptionActive]}
+                          onPress={() => {
+                            License.setActiveLicense(idx);
+                            setSavedClientId(lic.clientId);
+                            setClientId(lic.clientId);
+                            setShowLicensePicker(false);
+                            setShowChangeClientId(false);
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <View style={styles.licenseOptionLeft}>
+                            <Text style={[styles.licenseOptionClientId, isActive && styles.licenseOptionClientIdActive]}>
+                              {lic.clientId}
+                            </Text>
+                            <Text style={styles.licenseOptionKey} numberOfLines={1}>
+                              {lic.licenseKey}
+                            </Text>
+                          </View>
+                          {isActive && (
+                            <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                              <Path d="M20 6L9 17l-5-5" stroke={C.blue} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                            </Svg>
+                          )}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+            ) : null}
 
-            {/* ── Client ID ── */}
+            {/* Client ID */}
             {needsClientId ? (
               <View style={styles.fieldGroup}>
-                <Text style={styles.label}>CLIENT ID</Text>
-                <TextInput
-                  ref={clientIdRef}
-                  style={[styles.input, isClientFocused && styles.inputFocused]}
-                  placeholder="TRELLIS-0000"
-                  placeholderTextColor={C.gray400}
-                  value={clientId}
-                  onChangeText={t => setClientId(t.toUpperCase())}
-                  onFocus={() => { focusedField.current = 'clientId'; }}
-                  onBlur={() => { focusedField.current = null; forceUpdate(); }}
-                  autoCapitalize="characters"
-                  autoCorrect={false}
-                  returnKeyType="next"
-                  onSubmitEditing={() => usernameRef.current?.focus()}
-                  blurOnSubmit={false}
-                />
+                <Text style={styles.label}>Client ID</Text>
+                <View style={[styles.inputWrap, isClientFocused && styles.inputWrapFocused]}>
+                  <View style={styles.inputIcon}><BuildingIcon /></View>
+                  <TextInput
+                    ref={clientIdRef}
+                    style={styles.input}
+                    placeholder="e.g. TRELLIS-0001"
+                    placeholderTextColor={C.softGray}
+                    value={clientId}
+                    onChangeText={t => setClientId(t.toUpperCase())}
+                    onFocus={() => { focusedField.current = 'clientId'; forceUpdate(); }}
+                    onBlur={() => { focusedField.current = null; forceUpdate(); }}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    returnKeyType="next"
+                    onSubmitEditing={() => usernameRef.current?.focus()}
+                    blurOnSubmit={false}
+                  />
+                </View>
                 {showChangeClientId && (
-                  <TouchableOpacity onPress={() => { setShowChangeClientId(false); setClientId(''); }}>
+                  <TouchableOpacity onPress={() => { setShowChangeClientId(false); setClientId(''); }} style={styles.cancelWrap}>
                     <Text style={styles.cancelText}>Cancel</Text>
                   </TouchableOpacity>
                 )}
               </View>
             ) : (
               <View style={styles.fieldGroup}>
-                <Text style={styles.label}>CLIENT ID</Text>
+                <Text style={styles.label}>Client ID</Text>
                 <View style={styles.savedRow}>
+                  <View style={styles.inputIcon}><BuildingIcon /></View>
                   <Text style={styles.savedValue}>{savedClientId}</Text>
-                  <TouchableOpacity onPress={() => { setShowChangeClientId(true); setClientId(''); }}>
-                    <Text style={styles.changeText}>Change</Text>
+                  <TouchableOpacity onPress={() => { setShowChangeClientId(true); setClientId(''); }} style={styles.editBtn}>
+                    <EditIcon />
+                    <Text style={styles.editText}>Change</Text>
                   </TouchableOpacity>
                 </View>
               </View>
             )}
 
-            {/* ── Username ── */}
+            {/* Username */}
             <View style={styles.fieldGroup}>
-              <Text style={styles.label}>USERNAME</Text>
-              <TextInput
-                ref={usernameRef}
-                style={[styles.input, isUserFocused && styles.inputFocused]}
-                placeholder="name@company.com"
-                placeholderTextColor={C.gray400}
-                value={username}
-                onChangeText={setUsername}
-                onFocus={() => { focusedField.current = 'username'; }}
-                onBlur={() => { focusedField.current = null; forceUpdate(); }}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="email-address"
-                returnKeyType="next"
-                onSubmitEditing={() => passwordRef.current?.focus()}
-                blurOnSubmit={false}
-              />
+              <Text style={styles.label}>Username</Text>
+              <View style={[styles.inputWrap, isUserFocused && styles.inputWrapFocused]}>
+                <View style={styles.inputIcon}><UserIcon /></View>
+                <TextInput
+                  ref={usernameRef}
+                  style={styles.input}
+                  placeholder="name@company.com"
+                  placeholderTextColor={C.softGray}
+                  value={username}
+                  onChangeText={setUsername}
+                  onFocus={() => { focusedField.current = 'username'; forceUpdate(); }}
+                  onBlur={() => { focusedField.current = null; forceUpdate(); }}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="email-address"
+                  returnKeyType="next"
+                  onSubmitEditing={() => passwordRef.current?.focus()}
+                  blurOnSubmit={false}
+                />
+              </View>
             </View>
 
-            {/* ── Password ── */}
+            {/* Password */}
             <View style={styles.fieldGroup}>
               <View style={styles.labelRow}>
-                <Text style={styles.label}>PASSWORD</Text>
+                <Text style={styles.label}>Password</Text>
                 <TouchableOpacity activeOpacity={0.7}>
-                  <Text style={styles.forgotText}>FORGOT?</Text>
+                  <Text style={styles.forgotText}></Text>
                 </TouchableOpacity>
               </View>
-              <View style={[styles.input, styles.passwordBox, isPassFocused && styles.inputFocused]}>
+              <View style={[styles.inputWrap, isPassFocused && styles.inputWrapFocused]}>
+                <View style={styles.inputIcon}><LockIcon /></View>
                 <TextInput
                   ref={passwordRef}
-                  style={styles.passwordInput}
-                  placeholder="••••••••"
-                  placeholderTextColor={C.gray400}
+                  style={[styles.input, { flex: 1 }]}
+                  placeholder="Enter your password"
+                  placeholderTextColor={C.softGray}
                   value={password}
                   onChangeText={setPassword}
-                  onFocus={() => { focusedField.current = 'password'; }}
+                  onFocus={() => {
+                    focusedField.current = 'password';
+                    forceUpdate();
+                  }}
                   onBlur={() => { focusedField.current = null; forceUpdate(); }}
                   secureTextEntry={!showPassword}
                   autoCapitalize="none"
@@ -309,10 +346,14 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
               </View>
             </View>
 
-            {/* ── Error ── */}
-            {loginError ? <Text style={styles.errorText}>{loginError}</Text> : null}
+            {/* Error */}
+            {loginError ? (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>{loginError}</Text>
+              </View>
+            ) : null}
 
-            {/* ── Sign In Button ── */}
+            {/* Sign In Button */}
             <Animated.View style={{ transform: [{ scale: scaleBtn }] }}>
               <TouchableOpacity
                 style={[styles.signInBtn, !canLogin && styles.signInBtnDisabled]}
@@ -322,110 +363,145 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
               >
                 {loading
                   ? <ActivityIndicator color={C.white} size="small" />
-                  : <Text style={styles.signInText}>Sign In to Dashboard</Text>
+                  : <Text style={styles.signInText}>Sign In</Text>
                 }
               </TouchableOpacity>
             </Animated.View>
 
-            {/* ── Divider ── */}
-            <View style={styles.dividerRow}>
-              <View style={styles.dividerLine} />
-              <Text style={styles.dividerText}>OR AUTHENTICATE WITH</Text>
-              <View style={styles.dividerLine} />
-            </View>
+          </Animated.View>
 
-            {/* ── SSO / Biometric ── */}
-            <View style={styles.altRow}>
-              <TouchableOpacity style={styles.altBtn} activeOpacity={0.7}>
-                <SsoIcon />
-                <Text style={styles.altBtnText}>SSO</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.altBtn} activeOpacity={0.7}>
-                <BiometricIcon />
-                <Text style={styles.altBtnText}>BIOMETRIC</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* ── Divider ── */}
-            <View style={styles.dividerLine2} />
-
-            {/* ── Security Notice ── */}
-            <View style={styles.noticeBox}>
-              <Text style={styles.noticeText}>
-                This is a secure system authorized for TrellisCO clients only. All access is logged and monitored for architectural compliance.
-              </Text>
-            </View>
+          {/* ── License Buttons ── */}
+          <View style={styles.licenseBtnRow}>
+            <TouchableOpacity style={styles.licenseBtn} activeOpacity={0.7} onPress={() => navigation?.navigate('LicenseActivation')}>
+              <Text style={styles.licenseBtnText}>Add License Key</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.licenseBtn} activeOpacity={0.7} onPress={() => navigation?.navigate('LicensesList')}>
+              <Text style={styles.licenseBtnText}>View Licenses</Text>
+            </TouchableOpacity>
           </View>
 
           {/* ── Footer ── */}
           <View style={styles.footer}>
-            <View style={styles.footerLinks}>
-              <Text style={styles.footerLink}>PRIVACY{'\n'}POLICY</Text>
-              <Text style={styles.footerLink}>SECURITY{'\n'}ARCHITECTURE</Text>
-              <Text style={styles.footerLink}>TERMS OF{'\n'}SERVICE</Text>
-            </View>
-            <Text style={styles.footerCopy}>© 2024 TRELLISCO INTERNATIONAL. ALL RIGHTS RESERVED.</Text>
+            <Text style={styles.footerText}>
+              © 2026 TrellisCo. All rights reserved.
+            </Text>
           </View>
-        </ScrollView>
+        </View>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
 
-// ── Styles ───────────────────────────────────────────────────
+// ── Styles ────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  safe:  { flex: 1, backgroundColor: C.bg },
-  flex:  { flex: 1 },
-  scroll: { flexGrow: 1, backgroundColor: C.bg },
-
-  topBar: {
-    paddingHorizontal: 24,
-    paddingTop: 16,
-    paddingBottom: 16,
-    backgroundColor: C.bg,
-  },
-  brandText: {
-    fontSize: 30,
-    fontWeight: '900',
-    color: C.black,
-    letterSpacing: -0.5,
+  safe:  { flex: 1, backgroundColor: C.white },
+  centeredContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    backgroundColor: C.white,
   },
 
-  brandTextBlue: {
-    fontSize: 30,
-    fontWeight: '900',
-    color: C.blue,
-    letterSpacing: -0.5,
+  // ── Header ──
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    marginBottom: 8,
   },
 
+  // ── Welcome ──
+  welcomeWrap: {
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  welcomeSub: {
+    fontSize: 13, color: C.midGray, fontWeight: '400', lineHeight: 19, textAlign: 'center',
+  },
+  logoImage: {
+    width: 200,
+    height: 94,
+    resizeMode: 'contain',
+  },
+
+
+  // ── Card ──
   card: {
-    marginHorizontal: 16,
     backgroundColor: C.white,
     borderRadius: 16,
     padding: 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    elevation: 3,
+    borderWidth: 0.5,
+    borderColor: C.mist,
   },
 
-  title: {
-    fontSize: 22,
-    fontWeight: '800',
-    color: C.black,
-    letterSpacing: -0.5,
-    marginBottom: 6,
+  // ── Active License Selector ──
+  licenseActiveWrap: {
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: C.mist,
+    borderRadius: 10,
+    overflow: 'hidden',
   },
-  subtitle: {
-    fontSize: 13,
-    color: C.gray600,
-    marginBottom: 24,
-    lineHeight: 18,
+  licenseActiveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: C.blueBg,
+  },
+  licenseActiveLeft: {
+    flex: 1,
+    marginRight: 8,
+  },
+  licenseActiveLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: C.midGray,
+    marginBottom: 2,
+  },
+  licenseActiveValue: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: C.blue,
+  },
+  licenseDropdown: {
+    borderTopWidth: 1,
+    borderTopColor: C.mist,
+    backgroundColor: C.white,
+  },
+  licenseOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderBottomWidth: 0.5,
+    borderBottomColor: C.mist,
+  },
+  licenseOptionActive: {
+    backgroundColor: '#F0F5FF',
+  },
+  licenseOptionLeft: {
+    flex: 1,
+    marginRight: 8,
+  },
+  licenseOptionClientId: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.charcoal,
+    marginBottom: 2,
+  },
+  licenseOptionClientIdActive: {
+    color: C.blue,
+  },
+  licenseOptionKey: {
+    fontSize: 11,
+    color: C.softGray,
   },
 
-  fieldGroup: { marginBottom: 20 },
-
+  // ── Fields ──
+  fieldGroup: { marginBottom: 14 },
   labelRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -433,185 +509,119 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   label: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: C.gray600,
-    letterSpacing: 1.2,
+    fontSize: 12, fontWeight: '600', color: C.charcoal,
     marginBottom: 8,
   },
-  forgotText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: C.blue,
-    letterSpacing: 1,
-  },
+  forgotText: { fontSize: 12, fontWeight: '600', color: C.blue },
 
-  input: {
-    backgroundColor: C.gray100,
-    borderWidth: 1.5,
-    borderColor: C.gray100,
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    height: 52,
-    fontSize: 15,
-    color: C.black,
+  inputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: C.mist,
+    borderRadius: 10,
+    height: 50,
+    paddingRight: 12,
   },
-  inputFocused: {
+  inputWrapFocused: {
     borderColor: C.blue,
     backgroundColor: C.white,
   },
-
-  passwordBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 0,
+  inputIcon: {
+    width: 44, height: 50,
+    alignItems: 'center', justifyContent: 'center',
   },
-  passwordInput: {
+  input: {
     flex: 1,
-    height: 52,
-    paddingHorizontal: 16,
-    fontSize: 15,
-    color: C.black,
+    fontSize: 14,
+    color: C.charcoal,
+    height: 50,
   },
-  eyeBtn: { paddingHorizontal: 14 },
+  eyeBtn: {
+    padding: 6,
+  },
 
+  // ── Saved Client ID row ──
   savedRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: C.gray100,
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    height: 52,
-    borderWidth: 1.5,
-    borderColor: C.gray100,
+    backgroundColor: C.blueBg,
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+    borderRadius: 10,
+    height: 50,
+    paddingRight: 12,
   },
   savedValue: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: C.blue,
+    flex: 1, fontSize: 14, fontWeight: '700', color: C.blue,
   },
-  changeText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: C.blue,
+  editBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 8, paddingVertical: 4,
   },
-  cancelText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: C.blue,
-    marginTop: 6,
-  },
+  editText: { fontSize: 12, fontWeight: '600', color: C.blue },
+  cancelWrap: { marginTop: 6 },
+  cancelText: { fontSize: 12, fontWeight: '600', color: C.blue },
 
+  // ── Error ──
+  errorBox: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
   errorText: {
-    color: C.red,
-    fontSize: 13,
-    fontWeight: '600',
-    marginBottom: 12,
-    textAlign: 'center',
+    color: C.red, fontSize: 12, fontWeight: '500', lineHeight: 17,
   },
 
+  // ── Sign In Button ──
   signInBtn: {
     backgroundColor: C.blue,
-    borderRadius: 8,
-    height: 56,
+    borderRadius: 10,
+    height: 50,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 4,
   },
-  signInBtnDisabled: {
-    backgroundColor: C.gray200,
-  },
+  signInBtnDisabled: { backgroundColor: '#BFDBFE' },
   signInText: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: C.white,
-    letterSpacing: 0.2,
+    fontSize: 15, fontWeight: '700', color: C.white, letterSpacing: 0.2,
   },
 
-  dividerRow: {
+  // ── License Buttons ──
+  licenseBtnRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 28,
-    marginBottom: 20,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: C.gray200,
-  },
-  dividerText: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: C.gray400,
-    letterSpacing: 1.2,
-    marginHorizontal: 12,
-  },
-
-  altRow: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 28,
-  },
-  altBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    borderWidth: 1.5,
-    borderColor: C.gray200,
+    gap: 12,
+    marginTop: 16,
+  },
+  licenseBtn: {
+    paddingHorizontal: 20,
+    paddingVertical: 10,
     borderRadius: 8,
-    height: 52,
+    borderWidth: 1,
+    borderColor: C.blue,
     backgroundColor: C.white,
   },
-  altBtnText: {
+  licenseBtnText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: C.black,
-    letterSpacing: 1,
+    fontWeight: '600',
+    color: C.blue,
   },
 
-  dividerLine2: {
-    height: 1,
-    backgroundColor: C.gray200,
-    marginBottom: 20,
-  },
-
-  noticeBox: {
-    borderLeftWidth: 3,
-    borderLeftColor: C.blue,
-    paddingLeft: 12,
-  },
-  noticeText: {
-    fontSize: 12,
-    color: C.gray600,
-    lineHeight: 18,
-  },
-
+  // ── Footer ──
   footer: {
-    paddingHorizontal: 24,
-    paddingTop: 32,
-    paddingBottom: 24,
+    alignItems: 'center',
+    marginTop: 10,
   },
-  footerLinks: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 16,
+  footerText: {
+    fontSize: 11, color: C.softGray, textAlign: 'center', lineHeight: 16,
   },
-  footerLink: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: C.gray400,
-    letterSpacing: 0.8,
-    lineHeight: 15,
-  },
-  footerCopy: {
-    fontSize: 10,
-    color: C.gray400,
-    letterSpacing: 0.5,
-    lineHeight: 15,
-  },
+
 });
 
 export default LoginScreen;

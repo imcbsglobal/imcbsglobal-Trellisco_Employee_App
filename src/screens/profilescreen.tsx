@@ -9,72 +9,28 @@ import {
   Platform,
   Image,
   ActivityIndicator,
+  Alert,
+  TextInput,
+  Modal,
 } from 'react-native';
-import Svg, { Path, Circle, Rect, Line } from 'react-native-svg';
-import { Auth } from '../utils/auth';
+import Svg, { Path, Circle, Rect } from 'react-native-svg';
+import { Auth, fetchWithAuth } from '../utils/auth';
+import { License } from '../utils/license';
+import { PushNotifications } from '../utils/notifications';
+import { useNavigation } from '@react-navigation/native';
 
-// ── Brand Tokens ──────────────────────────────────────────────
-const C = Platform.select({
-  ios: {
-    black:     '#0A0A0A',
-    charcoal:  '#1A1A1A',
-    graphite:  '#2C2C2C',
-    midGray:   '#6B6B6B',
-    softGray:  '#ADADAD',
-    mist:      '#E8E8E8',
-    offWhite:  '#F5F5F5',
-    white:     '#FFFFFF',
-    blue:      '#1B4FD8',
-    blueLight: '#3B82F6',
-    blueBg:    '#EBF1FD',
-    green:     '#16A34A',
-    greenBg:   '#DCFCE7',
-    red:       '#DC2626',
-    redBg:     '#FEE2E2',
-    amber:     '#D97706',
-    amberBg:   '#FEF3C7',
-  },
-  android: {
-    black:     '#000000',
-    charcoal:  '#212121',
-    graphite:  '#424242',
-    midGray:   '#757575',
-    softGray:  '#BDBDBD',
-    mist:      '#E0E0E0',
-    offWhite:  '#F5F5F5',
-    white:     '#FFFFFF',
-    blue:      '#1976D2',
-    blueLight: '#42A5F5',
-    blueBg:    '#E3F2FD',
-    green:     '#388E3C',
-    greenBg:   '#E8F5E8',
-    red:       '#D32F2F',
-    redBg:     '#FFEBEE',
-    amber:     '#F57C00',
-    amberBg:   '#FFF8E1',
-  },
-  default: {
-    black:     '#0A0A0A',
-    charcoal:  '#1A1A1A',
-    graphite:  '#2C2C2C',
-    midGray:   '#6B6B6B',
-    softGray:  '#ADADAD',
-    mist:      '#E8E8E8',
-    offWhite:  '#F5F5F5',
-    white:     '#FFFFFF',
-    blue:      '#1B4FD8',
-    blueLight: '#3B82F6',
-    blueBg:    '#EBF1FD',
-    green:     '#16A34A',
-    greenBg:   '#DCFCE7',
-    red:       '#DC2626',
-    redBg:     '#FEE2E2',
-    amber:     '#D97706',
-    amberBg:   '#FEF3C7',
-  },
-});
 
-// ── API Types ─────────────────────────────────────────────────
+const C = {
+  charcoal:  '#1A1A1A',
+  midGray:   '#6B7280',
+  softGray:  '#9CA3AF',
+  mist:      '#E5E7EB',
+  offWhite:  '#F7F8FA',
+  white:     '#FFFFFF',
+  blue:      '#2563EB',
+  blueBg:    '#EFF4FF',
+};
+
 interface ProfileData {
   username: string;
   email: string;
@@ -83,16 +39,12 @@ interface ProfileData {
   work_location: string;
 }
 
-// ── Work location label map ───────────────────────────────────
 const WORK_LOCATION_LABELS: Record<string, string> = {
   IN_OFFICE: 'In Office',
   REMOTE:    'Remote',
   HYBRID:    'Hybrid',
 };
 
-
-
-// ── Icons ─────────────────────────────────────────────────────
 const MailIcon = ({ color }: { color: string }) => (
   <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
     <Rect x="2" y="4" width="20" height="16" rx="2" stroke={color} strokeWidth="1.8" />
@@ -106,78 +58,176 @@ const MapPinIcon = ({ color }: { color: string }) => (
     <Circle cx="12" cy="9" r="2.5" stroke={color} strokeWidth="1.8" />
   </Svg>
 );
-const UserIcon = ({ color }: { color: string }) => (
-  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-    <Circle cx="12" cy="8" r="4" stroke={color} strokeWidth="1.8" />
-    <Path d="M4 20c0-4 3.58-7 8-7s8 3 8 7" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
-  </Svg>
-);
 const ShieldIcon = ({ color }: { color: string }) => (
   <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
     <Path d="M12 2l8 3v5c0 5-3.5 9.74-8 11-4.5-1.26-8-6-8-11V5l8-3z"
       stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
   </Svg>
 );
-const EditIcon = ({ color }: { color: string }) => (
-  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-    <Path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"
-      stroke={color} strokeWidth="1.8" strokeLinecap="round" />
-    <Path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"
-      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+
+const LogoutIcon = ({ color }: { color: string }) => (
+  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+    <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M16 17l5-5-5-5M21 12H9" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
   </Svg>
 );
 
-// ── Sub-components ────────────────────────────────────────────
-const SectionHeader = ({ title }: { title: string }) => (
-  <View style={styles.sectionHeader}>
-    <View style={styles.sectionAccent} />
-    <Text style={styles.sectionTitle}>{title}</Text>
-  </View>
+const TrashIcon = ({ color }: { color: string }) => (
+  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
+    <Path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M10 11v6M14 11v6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
 );
 
-const InfoRow = ({
-  icon, label, value, last = false,
-}: {
-  icon: React.ReactNode; label: string; value: string; last?: boolean;
-}) => (
-  <View style={[styles.infoRow, !last && styles.infoRowBorder]}>
-    <View style={styles.infoRowLeft}>
-      <View style={styles.infoIcon}>{icon}</View>
-      <Text style={styles.infoLabel}>{label}</Text>
-    </View>
-    <Text style={styles.infoValue}>{value}</Text>
-  </View>
+const LockIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Rect x="5" y="11" width="14" height="10" rx="2" stroke={color} strokeWidth="1.8" />
+    <Path d="M8 11V7a4 4 0 0 1 8 0v4" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
 );
 
-// ── Main Component ────────────────────────────────────────────
+const EyeIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    <Circle cx="12" cy="12" r="3" stroke={color} strokeWidth="1.8" />
+  </Svg>
+);
+
+const EyeOffIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M1 1l22 22" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
 const ProfileScreen = () => {
+  const navigation = useNavigation<any>();
   const fadeAnim  = useRef(new Animated.Value(0)).current;
-  const slideAnim = useRef(new Animated.Value(24)).current;
+  const slideAnim = useRef(new Animated.Value(20)).current;
 
   const [profile, setProfile]   = useState<ProfileData | null>(null);
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState<string | null>(null);
+  const [logouting, setLogouting] = useState(false);
+  const [showPasswordFields, setShowPasswordFields] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [devTapCount, setDevTapCount] = useState(0);
+  const [showDevPopup, setShowDevPopup] = useState(false);
+  const [devToken, setDevToken] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwSuccess, setPwSuccess] = useState<string | null>(null);
 
-  // ── Fetch profile ──────────────────────────────────────────
+  const handleSavePassword = async () => {
+    setPwError(null);
+    setPwSuccess(null);
+    if (!currentPassword) {
+      setPwError('Current password is required');
+      return;
+    }
+    if (!newPassword || newPassword.length < 6) {
+      setPwError('New password must be at least 6 characters');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('New passwords do not match');
+      return;
+    }
+    setPasswordSaving(true);
+    try {
+      const res = await fetchWithAuth('https://trellisco.in/api/change-password/', {
+        method: 'POST',
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      });
+      if (!res) {
+        setPwError('Session expired. Please sign in again.');
+        setTimeout(() => {
+          Auth.clear();
+          navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+        }, 1500);
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data?.current_password?.[0] || data?.new_password?.[0] || data?.error || data?.detail || data?.message || 'Failed to update password';
+        setPwError(msg);
+        return;
+      }
+      setPwSuccess('Password updated successfully!');
+      setTimeout(() => {
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setShowPasswordFields(false);
+        setPwSuccess(null);
+      }, 1200);
+    } catch {
+      setPwError('Connection issue. Please try again.');
+    } finally {
+      setPasswordSaving(false);
+    }
+  };
+
+  const handleRemoveLicense = () => {
+    Alert.alert(
+      'Remove License',
+      'This will log you out and clear the license. Continue?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove', style: 'destructive',
+          onPress: async () => {
+            setLogouting(true);
+            try {
+              await License.logout();
+            } catch {}
+            Auth.clear();
+            navigation.reset({ index: 0, routes: [{ name: 'LicenseActivation' }] });
+          },
+        },
+      ],
+    );
+  };
+
+  const handleDevTap = async () => {
+    const next = devTapCount + 1;
+    setDevTapCount(next);
+    if (next < 3) {
+      setToastMsg(`${3 - next} more tap${3 - next === 1 ? '' : 's'} to enable developer options`);
+    } else {
+      const deviceId = License.getDeviceId();
+      const token = deviceId ? await PushNotifications.getStoredToken(deviceId) : null;
+      setDevToken(token ?? 'No Expo push token found. Try restarting the app.');
+      setShowDevPopup(true);
+      setDevTapCount(0);
+    }
+  };
+
+  useEffect(() => {
+    if (toastMsg) {
+      const t = setTimeout(() => setToastMsg(null), 2000);
+      return () => clearTimeout(t);
+    }
+  }, [toastMsg]);
+
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const token = Auth.getAccessToken();
-        const response = await fetch('https://hrms.imcbs.com/api/profile/', {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-
-        if (!response.ok) {
-          throw new Error(`Server error: ${response.status}`);
-        }
-
+        const response = await fetchWithAuth('https://trellisco.in/api/profile/', { method: 'GET' });
+        if (!response) throw new Error('Session expired. Please log in again.');
+        if (!response.ok) throw new Error(`Server error: ${response.status}`);
         const json = await response.json();
-
-        // Pick only the fields we need
         setProfile({
           username:      json.username,
           email:         json.email,
@@ -191,21 +241,18 @@ const ProfileScreen = () => {
         setLoading(false);
       }
     };
-
     fetchProfile();
   }, []);
 
-  // ── Entrance animation (runs after data loads) ─────────────
   useEffect(() => {
     if (!loading) {
       Animated.parallel([
-        Animated.timing(fadeAnim,  { toValue: 1, duration: 480, useNativeDriver: true }),
-        Animated.timing(slideAnim, { toValue: 0, duration: 460, useNativeDriver: true }),
+        Animated.timing(fadeAnim,  { toValue: 1, duration: 500, useNativeDriver: true }),
+        Animated.timing(slideAnim, { toValue: 0, duration: 480, useNativeDriver: true }),
       ]).start();
     }
   }, [loading]);
 
-  // ── Loading state ──────────────────────────────────────────
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -215,7 +262,6 @@ const ProfileScreen = () => {
     );
   }
 
-  // ── Error state ────────────────────────────────────────────
   if (error || !profile) {
     return (
       <View style={styles.centered}>
@@ -224,95 +270,257 @@ const ProfileScreen = () => {
     );
   }
 
-  // ── Derived display values ─────────────────────────────────
-  const displayName     = profile.username;
-  const initials        = profile.username
+  const initials = profile.username
     .split('.')
-    .map(w => w[0]?.toUpperCase() ?? '')
+    .map((w: string) => w[0]?.toUpperCase() ?? '')
     .join('');
   const workLocationLabel = WORK_LOCATION_LABELS[profile.work_location] ?? profile.work_location;
 
   return (
+    <>
     <Animated.ScrollView
       style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
       contentContainerStyle={styles.scrollContent}
       showsVerticalScrollIndicator={false}
     >
+      {/* ── Avatar Section ── */}
+      <View style={styles.avatarSection}>
+        <View style={styles.avatarOuter}>
+          {profile.profile_image ? (
+            <Image source={{ uri: profile.profile_image }} style={styles.avatarImage} />
+          ) : (
+            <View style={styles.avatarCircle}>
+              <Text style={styles.avatarText}>{initials}</Text>
+            </View>
+          )}
+        </View>
+        <Text style={styles.name}>{profile.username}</Text>
+        <Text style={styles.email}>{profile.email}</Text>
+        <View style={styles.roleBadge}>
+          <View style={styles.roleDot} />
+          <Text style={styles.roleText}>{profile.role}</Text>
+        </View>
+      </View>
 
-      {/* ── Hero Card ─────────────────────────────────── */}
-      <View style={styles.heroCard}>
+      {/* ── Details Card ── */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Details</Text>
 
-        {/* Black top */}
-        <View style={styles.heroBlackTop}>
-          <View style={styles.heroTopLine} />
-
-          {/* Role badge — top right */}
-          <View style={styles.empBadge}>
-            <Text style={styles.empBadgeText}>{profile.role}</Text>
+        <View style={styles.detailRow}>
+          <View style={styles.detailIcon}>
+            <ShieldIcon color={C.blue} />
           </View>
-
-          {/* Avatar — profile image or initials fallback */}
-          <View style={styles.avatarOuter}>
-            {profile.profile_image ? (
-              <Image
-                source={{ uri: profile.profile_image }}
-                style={styles.avatarImage}
-              />
-            ) : (
-              <View style={styles.avatarCircle}>
-                <Text style={styles.avatarText}>{initials}</Text>
-              </View>
-            )}
-            <View style={styles.onlineDot} />
-          </View>
-
-          <Text style={styles.heroName}>{displayName}</Text>
-          <Text style={styles.heroRole}>{profile.email}</Text>
-
-          {/* Work location pill */}
-          <View style={styles.deptPill}>
-            <Text style={styles.deptPillText}>{workLocationLabel}</Text>
+          <View style={styles.detailContent}>
+            <Text style={styles.detailLabel}>Role</Text>
+            <Text style={styles.detailValue}>{profile.role}</Text>
           </View>
         </View>
 
-        
+        <View style={styles.divider} />
+
+        <View style={styles.detailRow}>
+          <View style={styles.detailIcon}>
+            <MailIcon color={C.blue} />
+          </View>
+          <View style={styles.detailContent}>
+            <Text style={styles.detailLabel}>Email</Text>
+            <Text style={styles.detailValue}>{profile.email}</Text>
+          </View>
+        </View>
+
+        <View style={styles.divider} />
+
+        <View style={styles.detailRow}>
+          <View style={styles.detailIcon}>
+            <MapPinIcon color={C.blue} />
+          </View>
+          <View style={styles.detailContent}>
+            <Text style={styles.detailLabel}>Work Location</Text>
+            <Text style={styles.detailValue}>{workLocationLabel}</Text>
+          </View>
+        </View>
       </View>
 
-      {/* ── Profile Details ───────────────────────────── */}
-      <View style={styles.card}>
-        <SectionHeader title="Profile Details" />
-        <InfoRow
-          icon={<UserIcon color={C.blue} />}
-          label="Username"
-          value={profile.username}
-        />
-        <InfoRow
-          icon={<MailIcon color={C.blue} />}
-          label="Email"
-          value={profile.email}
-        />
-        <InfoRow
-          icon={<ShieldIcon color={C.blue} />}
-          label="Role"
-          value={profile.role}
-        />
-        <InfoRow
-          icon={<MapPinIcon color={C.blue} />}
-          label="Work Location"
-          value={workLocationLabel}
-          last
-        />
-      </View>
+      {/* ── Change Password ── */}
+      <TouchableOpacity
+        style={styles.card}
+        onPress={() => { setShowPasswordFields(true); setPwError(null); setPwSuccess(null); }}
+        activeOpacity={0.7}
+      >
+        <View style={styles.detailRow}>
+          <View style={styles.detailIcon}>
+            <LockIcon color={C.blue} />
+          </View>
+          <View style={styles.detailContent}>
+            <Text style={styles.detailLabel}>Password</Text>
+            <Text style={styles.detailValue}>Change your password</Text>
+          </View>
+        </View>
+      </TouchableOpacity>
 
-     
+      {/* ── Developer Option ── */}
+      <TouchableOpacity
+        style={[styles.card, { marginTop: 12 }]}
+        onPress={handleDevTap}
+        activeOpacity={0.7}
+      >
+        <View style={styles.detailRow}>
+          <View style={styles.detailIcon}>
+            <LockIcon color={C.blue} />
+          </View>
+          <View style={styles.detailContent}>
+            <Text style={styles.detailLabel}>Developer Options</Text>
+          </View>
+        </View>
+      </TouchableOpacity>
+
+      {/* ── Remove License ── */}
+      <TouchableOpacity
+        style={styles.removeBtn}
+        onPress={handleRemoveLicense}
+        activeOpacity={0.8}
+        disabled={logouting}
+      >
+        {logouting ? (
+          <ActivityIndicator color="#DC2626" size="small" />
+        ) : (
+          <>
+            <TrashIcon color="#DC2626" />
+            <Text style={styles.removeBtnText}>Remove License</Text>
+          </>
+        )}
+      </TouchableOpacity>
+
+      {/* ── App Version ── */}
+      <View style={styles.versionContainer}>
+        <Text style={styles.versionText}>
+          TrellisCo 3.0.0
+        </Text>
+      </View>
       <View style={{ height: 24 }} />
     </Animated.ScrollView>
+
+      {/* ── Password Change Modal ── */}
+      <Modal transparent visible={showPasswordFields} animationType="fade" onRequestClose={() => setShowPasswordFields(false)}>
+        <View style={styles.pwOverlay}>
+          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowPasswordFields(false)} />
+          <View style={styles.pwCard}>
+            <Text style={styles.pwTitle}>Change Password</Text>
+
+            {pwError && (
+              <View style={styles.pwBannerError}>
+                <Text style={styles.pwBannerText}>{pwError}</Text>
+              </View>
+            )}
+            {pwSuccess && (
+              <View style={styles.pwBannerSuccess}>
+                <Text style={styles.pwBannerText}>{pwSuccess}</Text>
+              </View>
+            )}
+
+            <View style={styles.passwordField}>
+              <Text style={styles.passwordLabel}>Current Password</Text>
+              <View style={styles.passwordInputRow}>
+                  <TextInput
+                    style={styles.passwordInput}
+                    value={currentPassword}
+                    onChangeText={(v) => { setCurrentPassword(v); setPwError(null); }}
+                    secureTextEntry={!showCurrent}
+                    placeholder="Enter current password"
+                    placeholderTextColor={C.softGray}
+                  />
+                  <TouchableOpacity onPress={() => setShowCurrent(!showCurrent)} style={styles.eyeBtn}>
+                    {showCurrent ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.passwordField}>
+                <Text style={styles.passwordLabel}>New Password</Text>
+                <View style={styles.passwordInputRow}>
+                  <TextInput
+                    style={styles.passwordInput}
+                    value={newPassword}
+                    onChangeText={(v) => { setNewPassword(v); setPwError(null); }}
+                    secureTextEntry={!showNew}
+                    placeholder="Enter new password"
+                    placeholderTextColor={C.softGray}
+                  />
+                  <TouchableOpacity onPress={() => setShowNew(!showNew)} style={styles.eyeBtn}>
+                    {showNew ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.passwordField}>
+                <Text style={styles.passwordLabel}>Confirm New Password</Text>
+                <View style={styles.passwordInputRow}>
+                  <TextInput
+                    style={styles.passwordInput}
+                    value={confirmPassword}
+                    onChangeText={(v) => { setConfirmPassword(v); setPwError(null); }}
+                    secureTextEntry={!showConfirm}
+                    placeholder="Confirm new password"
+                    placeholderTextColor={C.softGray}
+                  />
+                  <TouchableOpacity onPress={() => setShowConfirm(!showConfirm)} style={styles.eyeBtn}>
+                    {showConfirm ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+            <View style={styles.pwActions}>
+              <TouchableOpacity style={styles.pwCancelBtn} onPress={() => setShowPasswordFields(false)} activeOpacity={0.8}>
+                <Text style={styles.pwCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.pwSaveBtn}
+                onPress={handleSavePassword}
+                activeOpacity={0.8}
+                disabled={passwordSaving}
+              >
+                {passwordSaving ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.pwSaveText}>Save</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Dev Options Popup ── */}
+      <Modal transparent visible={showDevPopup} animationType="fade" onRequestClose={() => setShowDevPopup(false)}>
+        <View style={styles.pwOverlay}>
+          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowDevPopup(false)} />
+          <View style={styles.pwCard}>
+            <Text style={styles.pwTitle}>Developer Options</Text>
+            <Text style={styles.devTokenLabel}>Expo Push Token</Text>
+            <Text style={styles.devTokenText} selectable>{devToken ?? ''}</Text>
+            <View style={styles.pwActions}>
+              <TouchableOpacity style={styles.pwCancelBtn} onPress={() => { PushNotifications.copyToClipboard(devToken ?? ''); setToastMsg('Copied to clipboard!'); }} activeOpacity={0.8}>
+                <Text style={styles.pwCancelText}>Copy</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.pwSaveBtn} onPress={() => setShowDevPopup(false)} activeOpacity={0.8}>
+                <Text style={styles.pwSaveText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Toast ── */}
+      {toastMsg && (
+        <View style={styles.toast}>
+          <Text style={styles.toastText}>{toastMsg}</Text>
+        </View>
+      )}
+    </>
   );
 };
 
-// ── Styles ────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-
   centered: {
     flex: 1,
     alignItems: 'center',
@@ -327,265 +535,327 @@ const styles = StyleSheet.create({
   },
   errorText: {
     fontSize: 13,
-    color: C.red,
+    color: C.midGray,
     fontWeight: '600',
     textAlign: 'center',
     paddingHorizontal: 24,
   },
-
   scroll: {
     flex: 1,
     backgroundColor: C.offWhite,
   },
   scrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 16,
+    paddingTop: 24,
     paddingBottom: 8,
   },
 
-  // ── Hero ──
-  heroCard: {
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginBottom: 16,
-    shadowColor: C.black,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.2,
-    shadowRadius: 18,
-    elevation: 6,
-  },
-  heroBlackTop: {
-    backgroundColor: C.black,
+  // ── Avatar ──
+  avatarSection: {
     alignItems: 'center',
-    paddingTop: 22,
-    paddingBottom: 28,
-    paddingHorizontal: 16,
-  },
-  heroTopLine: {
-    position: 'absolute',
-    top: 0, left: 0, right: 0,
-    height: 3,
-    backgroundColor: C.blue,
-  },
-  empBadge: {
-    position: 'absolute',
-    top: 14, right: 14,
-    backgroundColor: 'rgba(27,79,216,0.25)',
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: 'rgba(27,79,216,0.35)',
-  },
-  empBadgeText: {
-    fontSize: 10,
-    color: C.blueLight,
-    fontWeight: '700',
-    letterSpacing: 0.5,
+    paddingBottom: 24,
   },
   avatarOuter: {
-    width: 86, height: 86,
-    borderRadius: 43,
-    borderWidth: 2.5,
-    borderColor: C.blue,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: C.blueBg,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
-    shadowColor: C.blue,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.45,
-    shadowRadius: 12,
-    elevation: 8,
-    overflow: 'hidden',
   },
   avatarImage: {
-    width: 81,
-    height: 81,
-    borderRadius: 40.5,
+    width: 80,
+    height: 80,
+    borderRadius: 40,
   },
   avatarCircle: {
-    width: 78, height: 78,
-    borderRadius: 39,
-    backgroundColor: C.graphite,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    backgroundColor: C.white,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: {
-    fontSize: 26,
+    fontSize: 24,
     fontWeight: '800',
-    color: C.white,
+    color: C.blue,
     letterSpacing: 1,
   },
-  onlineDot: {
-    position: 'absolute',
-    bottom: 3, right: 3,
-    width: 15, height: 15,
-    borderRadius: 7.5,
-    backgroundColor: C.green,
-    borderWidth: 2.5,
-    borderColor: C.black,
-  },
-  heroName: {
+  name: {
     fontSize: 20,
     fontWeight: '800',
-    color: C.white,
+    color: C.charcoal,
     letterSpacing: -0.4,
     marginBottom: 4,
   },
-  heroRole: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.45)',
+  email: {
+    fontSize: 13,
+    color: C.midGray,
     fontWeight: '500',
-    marginBottom: 14,
+    marginBottom: 12,
   },
-  deptPill: {
-    backgroundColor: 'rgba(27,79,216,0.25)',
+  roleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: C.blueBg,
     borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderWidth: 1,
-    borderColor: 'rgba(27,79,216,0.4)',
+    paddingVertical: 6,
   },
-  deptPillText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: C.blueLight,
-    letterSpacing: 0.3,
-  },
-  statsRow: {
-    flexDirection: 'row',
-    backgroundColor: C.white,
-  },
-  statCell: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 14,
-    gap: 5,
-  },
-  statCellBorder: {
-    borderRightWidth: 1,
-    borderRightColor: C.mist,
-  },
-  statValueWrap: {
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-  },
-  statValue: {
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  statLabel: {
-    fontSize: 9,
-    color: C.softGray,
-    fontWeight: '600',
-    textAlign: 'center',
-    letterSpacing: 0.2,
-    lineHeight: 13,
-  },
-
-  // ── Info Cards ──
-  card: {
-    backgroundColor: C.white,
-    borderRadius: 20,
-    marginBottom: 16,
-    shadowColor: C.black,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.07,
-    shadowRadius: 14,
-    elevation: 3,
-    overflow: 'hidden',
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingTop: 13,
-    paddingBottom: 12,
-    backgroundColor: C.black,
-  },
-  sectionAccent: {
-    width: 3, height: 14,
-    borderRadius: 2,
+  roleDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: C.blue,
   },
-  sectionTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: C.white,
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
+  roleText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.blue,
   },
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    gap: 12,
+
+  // ── Details Card ──
+  card: {
     backgroundColor: C.white,
+    borderRadius: 16,
+    borderWidth: 0.5,
+    borderColor: C.mist,
+    padding: 16,
   },
-  infoRowBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: C.mist,
+  cardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: C.charcoal,
+    marginBottom: 16,
   },
-  infoRowLeft: {
+  detailRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    flex: 1,
+    gap: 12,
   },
-  infoIcon: {
-    width: 30, height: 30,
-    borderRadius: 9,
+  detailIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     backgroundColor: C.blueBg,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(27,79,216,0.12)',
   },
-  infoLabel: {
-    fontSize: 12,
-    color: C.midGray,
-    fontWeight: '500',
+  detailContent: {
     flex: 1,
   },
-  infoValue: {
-    fontSize: 12,
+  detailLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: C.softGray,
+    marginBottom: 2,
+  },
+  detailValue: {
+    fontSize: 14,
     fontWeight: '700',
     color: C.charcoal,
-    textAlign: 'right',
-    maxWidth: '52%',
-    lineHeight: 17,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: C.mist,
+    marginVertical: 14,
+    marginLeft: 48,
   },
 
-  // ── Edit button ──
-  editBtn: {
-    backgroundColor: C.black,
-    borderRadius: 16,
-    paddingVertical: 16,
-    alignItems: 'center',
-    marginBottom: 4,
-    borderWidth: 1.5,
-    borderColor: C.blue,
-    shadowColor: C.blue,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 10,
-    elevation: 5,
+  passwordField: {
+    marginBottom: 14,
   },
-  editBtnInner: {
+  passwordLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: C.softGray,
+    marginBottom: 6,
+  },
+  passwordInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    backgroundColor: C.offWhite,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.mist,
   },
-  editBtnText: {
+  passwordInput: {
+    flex: 1,
     fontSize: 14,
-    fontWeight: '800',
-    color: C.white,
-    letterSpacing: 0.4,
+    color: C.charcoal,
+    paddingVertical: Platform.OS === 'ios' ? 12 : 10,
+    paddingHorizontal: 12,
+  },
+  eyeBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  savePasswordBtn: {
+    backgroundColor: C.blue,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  savePasswordText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#fff',
+  },
+
+  // ── Password Modal ──
+  pwOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  pwOverlayTouch: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  pwCard: {
+    width: '100%',
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 12,
+  },
+  pwTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: C.charcoal,
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  pwActions: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 8,
+  },
+  pwCancelBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: C.mist,
+    alignItems: 'center',
+  },
+  pwCancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.midGray,
+  },
+  pwSaveBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    backgroundColor: C.blue,
+    alignItems: 'center',
+  },
+  pwSaveText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#fff',
+  },
+
+  removeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: C.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    padding: 16,
+    marginTop: 20,
+  },
+  removeBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+
+  // ── App Version ──
+  versionContainer: {
+    alignItems: 'center',
+    marginTop: 24,
+  },
+  versionText: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: C.softGray,
+  },
+  pwBannerError: {
+    backgroundColor: '#FEF2F2',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginBottom: 16,
+  },
+  pwBannerSuccess: {
+    backgroundColor: '#F0FDF4',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    marginBottom: 16,
+  },
+  pwBannerText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.charcoal,
+    textAlign: 'center',
+  },
+  devTokenLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: C.softGray,
+    marginBottom: 6,
+  },
+  devTokenText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: C.charcoal,
+    backgroundColor: C.offWhite,
+    padding: 12,
+    borderRadius: 10,
+    overflow: 'hidden',
+    marginBottom: 16,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  toast: {
+    position: 'absolute',
+    bottom: 100,
+    left: 24,
+    right: 24,
+    backgroundColor: '#333',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    alignItems: 'center',
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+  },
+  toastText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });
 

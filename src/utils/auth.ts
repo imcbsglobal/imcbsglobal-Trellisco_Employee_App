@@ -4,11 +4,17 @@
 
 import * as SecureStore from 'expo-secure-store';
 
-const STORAGE_KEY = 'auth_session';
+const STORAGE_KEY  = 'auth_session';
+const REFRESH_URL  = 'https://trellisco.in/api/token/refresh/';
 
-let _accessToken: string | null = null;
+const DEMO_USER = { username: 'demo@trellisco.app', role: 'Tester' };
+
+let _accessToken:  string | null = null;
 let _refreshToken: string | null = null;
 let _user: { username: string; role: string } | null = null;
+
+// Prevent multiple simultaneous refresh calls
+let _refreshPromise: Promise<boolean> | null = null;
 
 export const Auth = {
   setTokens(access: string, refresh: string, user: { username: string; role: string }) {
@@ -38,14 +44,66 @@ export const Auth = {
     }
   },
 
+  // ── Refresh access token using refresh token ──────────────
+  async refreshAccessToken(): Promise<boolean> {
+    // Deduplicate concurrent refresh calls
+    if (_refreshPromise) return _refreshPromise;
+
+    _refreshPromise = (async () => {
+      try {
+        if (!_refreshToken) {
+          console.log('[Auth] No refresh token available.');
+          return false;
+        }
+        console.log('[Auth] Refreshing access token...');
+        const res = await fetch(REFRESH_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh: _refreshToken }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.access) {
+          console.log('[Auth] Token refresh failed:', res.status, data);
+          return false;
+        }
+        _accessToken = data.access;
+        // Some servers also rotate the refresh token
+        if (data.refresh) _refreshToken = data.refresh;
+        // Persist updated tokens
+        await SecureStore.setItemAsync(
+          STORAGE_KEY,
+          JSON.stringify({ access: _accessToken, refresh: _refreshToken, user: _user }),
+        );
+        console.log('[Auth] Token refreshed ✓');
+        return true;
+      } catch (e) {
+        console.log('[Auth] refreshAccessToken error:', e);
+        return false;
+      } finally {
+        _refreshPromise = null;
+      }
+    })();
+
+    return _refreshPromise;
+  },
+
   getAccessToken(): string | null  { return _accessToken; },
   getRefreshToken(): string | null { return _refreshToken; },
   getUser()                        { return _user; },
+
+  setDemoMode() {
+    this.setTokens('demo-access-token', 'demo-refresh-token', DEMO_USER);
+  },
+
+  isDemoUser(): boolean {
+    return _user?.username === DEMO_USER.username;
+  },
 
   clear() {
     _accessToken  = null;
     _refreshToken = null;
     _user         = null;
+    _refreshPromise = null;
     SecureStore.deleteItemAsync(STORAGE_KEY)
       .then(() => console.log('[Auth] Session cleared ✓'))
       .catch((e) => console.log('[Auth] Clear failed:', e));
@@ -53,3 +111,34 @@ export const Auth = {
 
   isLoggedIn(): boolean { return !!_accessToken; },
 };
+
+// ── fetchWithAuth ─────────────────────────────────────────────
+// Drop-in replacement for fetch() that auto-refreshes on 401.
+// Returns null if refresh also fails (caller should redirect to login).
+export async function fetchWithAuth(
+  url: string,
+  options: RequestInit = {},
+): Promise<Response | null> {
+  const makeHeaders = () => ({
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    ...(Auth.getAccessToken() ? { Authorization: `Bearer ${Auth.getAccessToken()}` } : {}),
+    ...(options.headers as Record<string, string> ?? {}),
+  });
+
+  // First attempt
+  let res = await fetch(url, { ...options, headers: makeHeaders() });
+
+  // On 401 try to refresh once and retry
+  if (res.status === 401) {
+    console.log('[fetchWithAuth] 401 — attempting token refresh...');
+    const refreshed = await Auth.refreshAccessToken();
+    if (!refreshed) {
+      console.log('[fetchWithAuth] Refresh failed — session expired.');
+      return null; // caller should navigate to Login
+    }
+    res = await fetch(url, { ...options, headers: makeHeaders() });
+  }
+
+  return res;
+}

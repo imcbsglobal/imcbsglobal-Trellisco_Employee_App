@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "96710684159",
+    "project_id": "trellisco-5d123",
+    "storage_bucket": "trellisco-5d123.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:96710684159:android:a0784a7a4ee6df327ecbca",
+        "android_client_info": {
+          "package_name": "com.trellisco.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDwqQIq7YRsiYHxM-oQVK9CKp_H_X_MSAE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
