@@ -94,6 +94,5 @@ eas build --platform android --profile production
 
 ## Developer
 
-This project was developed and maintained by **Muhammed Anazil T A** from the starting of the project till today, 13-8-25.
+This project was developed and maintained by **Muhammed Anazil T A** from the starting of the project till, 13-8-25.
 
-Website: [www.anazil.site](https://www.anazil.site)
