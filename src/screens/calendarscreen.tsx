@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -9,10 +9,14 @@ import {
   Dimensions,
   Platform,
   ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth, fetchWithAuth } from '../utils/auth';
+import { filterOwnRecords } from '../utils/attendance';
+import ErrorState from '../components/ErrorState';
+import Skeleton from '../components/Skeleton';
 
 const BASE_URL = 'https://trellisco.in/api';
 
@@ -101,17 +105,15 @@ const CloudSunIcon = ({ color, size = 14 }: { color: string; size?: number }) =>
   </Svg>
 );
 
-const fetchMonthlyStats = async (year: number, month: number) => {
-  try {
-    const url = `${BASE_URL}/attendance/monthly-stats/?year=${year}&month=${month + 1}`;
-    console.log('[Calendar] Fetching monthly stats:', url);
-    const res = await fetchWithAuth(url);
-    console.log('[Calendar] Monthly stats response:', res?.status);
-    if (!res || !res.ok) return null;
-    const data = await res.json();
-    console.log('[Calendar] Monthly stats data:', JSON.stringify(data));
-    return data;
-  } catch (e) { console.log('[Calendar] fetchMonthlyStats error:', e); return null; }
+type Holiday = {
+  id: number;
+  name: string;
+  date: string;
+  type: string;
+  type_display: string;
+  description: string;
+  is_active: boolean;
+  is_paid: boolean;
 };
 
 const fetchMonthlyAttendance = async (year: number, month: number): Promise<Record<number, string>> => {
@@ -120,7 +122,7 @@ const fetchMonthlyAttendance = async (year: number, month: number): Promise<Reco
     if (!res || !res.ok) return {};
     const data = await res.json();
     const days: Record<number, string> = {};
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
     list.forEach((item: any) => {
       if (!item.date) return;
       const d = new Date(item.date);
@@ -141,7 +143,7 @@ const fetchAttendanceByDate = async (year: number, month: number, day: number) =
     const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`);
     if (!res || !res.ok) return null;
     const data = await res.json();
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
     const rec = list.find((item: any) => {
       if (!item.date) return false;
       const d = new Date(item.date);
@@ -167,6 +169,20 @@ const fetchAttendanceByDate = async (year: number, month: number, day: number) =
   } catch { return null; }
 };
 
+const fetchHolidays = async (year: number, month: number): Promise<Holiday[]> => {
+  try {
+    const res = await fetchWithAuth(`${BASE_URL}/master/holidays/`);
+    if (!res || !res.ok) return [];
+    const data = await res.json();
+    const list: Holiday[] = Array.isArray(data) ? data : (data.results ?? data.holidays ?? []);
+    return list.filter(h => {
+      if (!h.date) return false;
+      const d = new Date(h.date);
+      return d.getFullYear() === year && d.getMonth() === month;
+    });
+  } catch { return []; }
+};
+
 const CalendarScreen = () => {
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(15)).current;
@@ -175,11 +191,43 @@ const CalendarScreen = () => {
   const [viewYear, setViewYear] = useState(today.getFullYear());
   const [viewMonth, setViewMonth] = useState(today.getMonth());
   const [attendance, setAttendance] = useState<Record<number, string>>({});
-  const [monthlyStats, setMonthlyStats] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<number | null>(null);
   const [dayDetail, setDayDetail] = useState<any>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadMonthData = useCallback(async (y: number, m: number) => {
+    setLoading(true);
+    setError(null);
+    setSelectedDay(null);
+    setDayDetail(null);
+    try {
+      const [att, hols] = await Promise.all([
+        fetchMonthlyAttendance(y, m),
+        fetchHolidays(y, m),
+      ]);
+      const merged = { ...att };
+      hols.forEach(h => {
+        const d = new Date(h.date);
+        merged[d.getDate()] = 'weekend';
+      });
+      setAttendance(merged);
+      setHolidays(hols);
+    } catch {
+      setError('Failed to load calendar data');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadMonthData(viewYear, viewMonth);
+    setRefreshing(false);
+  }, [viewYear, viewMonth, loadMonthData]);
 
   useEffect(() => {
     Animated.parallel([
@@ -189,17 +237,8 @@ const CalendarScreen = () => {
   }, []);
 
   useEffect(() => {
-    setLoading(true);
-    setSelectedDay(null);
-    setDayDetail(null);
-    Promise.all([
-      fetchMonthlyAttendance(viewYear, viewMonth),
-      fetchMonthlyStats(viewYear, viewMonth),
-    ]).then(([att, stats]) => {
-      setAttendance(att);
-      setMonthlyStats(stats);
-    }).finally(() => setLoading(false));
-  }, [viewYear, viewMonth]);
+    loadMonthData(viewYear, viewMonth);
+  }, [viewYear, viewMonth, loadMonthData]);
 
   useEffect(() => {
     if (selectedDay === null) { setDayDetail(null); return; }
@@ -232,14 +271,10 @@ const CalendarScreen = () => {
     ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
   ];
 
-  const counts = monthlyStats ? {
-    present: monthlyStats.present ?? 0,
-    half: monthlyStats.half_day ?? 0,
-    absent: monthlyStats.absent ?? 0,
-    leave: monthlyStats.leave ?? 0,
-  } : {
+  const counts = {
     present: Object.values(attendance).filter(v => v === 'present').length,
     half: Object.values(attendance).filter(v => v === 'half').length,
+    late: Object.values(attendance).filter(v => v === 'late').length,
     absent: Object.values(attendance).filter(v => v === 'absent').length,
     leave: Object.values(attendance).filter(v => v === 'on_leave').length,
   };
@@ -252,6 +287,7 @@ const CalendarScreen = () => {
         style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.blue]} tintColor={C.blue} />}
       >
         {/* Header */}
         <View style={styles.header}>
@@ -294,7 +330,7 @@ const CalendarScreen = () => {
           </View>
           <View style={[styles.summaryPill, { backgroundColor: '#FEF3C7' }]}>
             <View style={[styles.dot, { backgroundColor: C.yellow }]} />
-            <Text style={styles.summaryText}>{monthlyStats?.late ?? 0} Late</Text>
+            <Text style={styles.summaryText}>{counts.late} Late</Text>
           </View>
           <View style={[styles.summaryPill, { backgroundColor: '#EDE9FE' }]}>
             <View style={[styles.dot, { backgroundColor: C.violet }]} />
@@ -305,6 +341,11 @@ const CalendarScreen = () => {
             <Text style={styles.summaryText}>{counts.absent} Absent</Text>
           </View>
         </View>
+
+        {/* Error state */}
+        {error && !loading && (
+          <ErrorState message={error} onRetry={() => loadMonthData(viewYear, viewMonth)} />
+        )}
 
         {/* Calendar Card */}
         <View style={styles.calCard}>
@@ -317,7 +358,26 @@ const CalendarScreen = () => {
 
           {loading ? (
             <View style={styles.loadingWrap}>
-              <ActivityIndicator color={C.blue} size="small" />
+              <View style={{ width: '100%', gap: 10 }}>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                  <View style={{ flex: 1 }}><Skeleton height={10} borderRadius={4} /></View>
+                </View>
+                {Array.from({ length: 4 }, (_, r) => (
+                  <View key={r} style={{ flexDirection: 'row', gap: 6 }}>
+                    {Array.from({ length: 7 }, (_, c) => (
+                      <View key={c} style={{ flex: 1, aspectRatio: 1 }}>
+                        <Skeleton borderRadius={10} />
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </View>
             </View>
           ) : (
             <View style={styles.grid}>
@@ -329,6 +389,7 @@ const CalendarScreen = () => {
                 const isSelected = day === selectedDay;
                 const isWeekend = status === 'weekend';
                 const isNotMarked = status === 'not_marked';
+                const isHoliday = holidays.some(h => new Date(h.date).getDate() === day);
                 return (
                   <TouchableOpacity
                     key={day}
@@ -347,7 +408,7 @@ const CalendarScreen = () => {
                     ]}>
                       <Text style={[
                         styles.cellText,
-                        { color: isSelected ? '#fff' : (isWeekend || isNotMarked ? C.softGray : C.charcoal) },
+                        { color: isSelected ? '#fff' : (isHoliday ? C.charcoal : (isWeekend || isNotMarked ? C.softGray : C.charcoal)) },
                         isSelected && { fontWeight: '800' },
                       ]}>
                         {day}
@@ -375,75 +436,114 @@ const CalendarScreen = () => {
         </View>
 
         {/* Selected Day Detail */}
-        {selectedDay !== null && (
-          <View style={styles.detailCard}>
-            <View style={styles.detailHeader}>
-              <CalendarIcon color={C.blue} size={16} />
-              <Text style={styles.detailTitle}>
-                {selectedDay} {MONTHS[viewMonth]} {viewYear}
-              </Text>
-              <View style={[
-                styles.statusBadge,
-                dayDetail?.status === 'present' && { backgroundColor: '#ECFDF5' },
-                dayDetail?.status === 'half_day' && { backgroundColor: '#EFF6FF' },
-                dayDetail?.status === 'absent' && { backgroundColor: '#F1F5F9' },
-                dayDetail?.status === 'on_leave' && { backgroundColor: '#FFF7ED' },
-                !dayDetail && { backgroundColor: '#F8FAFC' },
-              ]}>
-                <Text style={[
-                  styles.statusBadgeText,
-                  dayDetail?.status === 'present' && { color: C.green },
-                  dayDetail?.status === 'half_day' && { color: '#93C5FD' },
-                  dayDetail?.status === 'absent' && { color: C.softGray },
-                  dayDetail?.status === 'on_leave' && { color: C.orange },
-                  !dayDetail && { color: C.softGray },
-                ]}>
-                  {detailLoading ? '...' : (dayDetail?.status ? dayDetail.status.replace('_', ' ') : 'Not marked')}
-                </Text>
-              </View>
-            </View>
+        {selectedDay !== null && (() => {
+          const holidayInfo = holidays.find(h => new Date(h.date).getDate() === selectedDay);
+          const isHoliday = !!holidayInfo;
 
-            {detailLoading ? (
-              <View style={styles.detailLoading}>
-                <ActivityIndicator color={C.blue} size="small" />
-              </View>
-            ) : dayDetail ? (
-              <View style={styles.detailGrid}>
-                <View style={[styles.detailItem, { backgroundColor: '#f4faf9' }]}>
-                  <View style={[styles.detailIconWrap, { backgroundColor: C.green }]}>
-                    <CloudSunIcon color="#fff" size={14} />
-                  </View>
-                  <Text style={styles.detailLabel}>Check-in</Text>
-                  <Text style={[styles.detailValue, dayDetail.inTime && { color: C.charcoal }]}>
-                    {formatTime(dayDetail.inTime)}
+          if (isHoliday) {
+            return (
+              <View style={styles.detailCard}>
+                <View style={styles.detailHeader}>
+                  <CalendarIcon color={C.pink} size={16} />
+                  <Text style={styles.detailTitle}>
+                    {selectedDay} {MONTHS[viewMonth]} {viewYear}
                   </Text>
+                  <View style={[styles.statusBadge, { backgroundColor: '#FDF2F8' }]}>
+                    <Text style={[styles.statusBadgeText, { color: C.pink }]}>Holiday</Text>
+                  </View>
                 </View>
-                <View style={[styles.detailItem, { backgroundColor: '#fdf3f2' }]}>
-                  <View style={[styles.detailIconWrap, { backgroundColor: C.rose }]}>
-                    <SunIcon color="#fff" size={14} />
+                <View style={styles.holidayDetailBody}>
+                  <Text style={styles.holidayDetailName}>{holidayInfo.name}</Text>
+                  <View style={styles.holidayDetailMeta}>
+                    <View style={[styles.holidayTypeBadge, { backgroundColor: holidayInfo.type_display === 'National' ? '#FEF3C7' : '#E0E7FF' }]}>
+                      <Text style={[styles.holidayTypeBadgeText, { color: holidayInfo.type_display === 'National' ? '#D97706' : '#4F46E5' }]}>
+                        {holidayInfo.type_display || holidayInfo.type}
+                      </Text>
+                    </View>
+                    {holidayInfo.is_paid && (
+                      <View style={[styles.holidayTypeBadge, { backgroundColor: '#D1FAE5' }]}>
+                        <Text style={[styles.holidayTypeBadgeText, { color: C.green }]}>Paid</Text>
+                      </View>
+                    )}
                   </View>
-                  <Text style={styles.detailLabel}>Check-out</Text>
-                  <Text style={[styles.detailValue, dayDetail.outTime && { color: C.charcoal }]}>
-                    {formatTime(dayDetail.outTime)}
-                  </Text>
-                </View>
-                <View style={[styles.detailItem, { backgroundColor: '#eef2ff' }]}>
-                  <View style={[styles.detailIconWrap, { backgroundColor: C.indigo }]}>
-                    <ClockIcon color="#fff" size={14} />
-                  </View>
-                  <Text style={styles.detailLabel}>Status</Text>
-                  <Text style={[styles.detailValue, dayDetail.status && { color: C.charcoal }]}>
-                    {dayDetail.hasCheckedIn ? (dayDetail.hasCheckedOut ? 'Completed' : 'Active') : '—'}
-                  </Text>
+                  {holidayInfo.description ? (
+                    <Text style={styles.holidayDetailDesc}>{holidayInfo.description}</Text>
+                  ) : null}
                 </View>
               </View>
-            ) : (
-              <View style={styles.noDataWrap}>
-                <Text style={styles.noDataText}>No attendance data for this date</Text>
+            );
+          }
+
+          return (
+            <View style={styles.detailCard}>
+              <View style={styles.detailHeader}>
+                <CalendarIcon color={C.blue} size={16} />
+                <Text style={styles.detailTitle}>
+                  {selectedDay} {MONTHS[viewMonth]} {viewYear}
+                </Text>
+                <View style={[
+                  styles.statusBadge,
+                  dayDetail?.status === 'present' && { backgroundColor: '#ECFDF5' },
+                  dayDetail?.status === 'half_day' && { backgroundColor: '#EFF6FF' },
+                  dayDetail?.status === 'absent' && { backgroundColor: '#F1F5F9' },
+                  dayDetail?.status === 'on_leave' && { backgroundColor: '#FFF7ED' },
+                  !dayDetail && { backgroundColor: '#F8FAFC' },
+                ]}>
+                  <Text style={[
+                    styles.statusBadgeText,
+                    dayDetail?.status === 'present' && { color: C.green },
+                    dayDetail?.status === 'half_day' && { color: '#93C5FD' },
+                    dayDetail?.status === 'absent' && { color: C.softGray },
+                    dayDetail?.status === 'on_leave' && { color: C.orange },
+                    !dayDetail && { color: C.softGray },
+                  ]}>
+                    {detailLoading ? '...' : (dayDetail?.status ? dayDetail.status.replace('_', ' ') : 'Not marked')}
+                  </Text>
+                </View>
               </View>
-            )}
-          </View>
-        )}
+
+              {detailLoading ? (
+                <View style={styles.detailLoading}>
+                  <ActivityIndicator color={C.blue} size="small" />
+                </View>
+              ) : dayDetail ? (
+                <View style={styles.detailGrid}>
+                  <View style={[styles.detailItem, { backgroundColor: '#f4faf9' }]}>
+                    <View style={[styles.detailIconWrap, { backgroundColor: C.green }]}>
+                      <CloudSunIcon color="#fff" size={14} />
+                    </View>
+                    <Text style={styles.detailLabel}>Check-in</Text>
+                    <Text style={[styles.detailValue, dayDetail.inTime && { color: C.charcoal }]}>
+                      {formatTime(dayDetail.inTime)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailItem, { backgroundColor: '#fdf3f2' }]}>
+                    <View style={[styles.detailIconWrap, { backgroundColor: C.rose }]}>
+                      <SunIcon color="#fff" size={14} />
+                    </View>
+                    <Text style={styles.detailLabel}>Check-out</Text>
+                    <Text style={[styles.detailValue, dayDetail.outTime && { color: C.charcoal }]}>
+                      {formatTime(dayDetail.outTime)}
+                    </Text>
+                  </View>
+                  <View style={[styles.detailItem, { backgroundColor: '#eef2ff' }]}>
+                    <View style={[styles.detailIconWrap, { backgroundColor: C.indigo }]}>
+                      <ClockIcon color="#fff" size={14} />
+                    </View>
+                    <Text style={styles.detailLabel}>Status</Text>
+                    <Text style={[styles.detailValue, dayDetail.status && { color: C.charcoal }]}>
+                      {dayDetail.hasCheckedIn ? (dayDetail.hasCheckedOut ? 'Completed' : 'Active') : '—'}
+                    </Text>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.noDataWrap}>
+                  <Text style={styles.noDataText}>No attendance data for this date</Text>
+                </View>
+              )}
+            </View>
+          );
+        })()}
 
         <View style={{ height: 24 }} />
         </Animated.ScrollView>
@@ -493,11 +593,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderWidth: 1,
     borderColor: '#F1F5F9',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
   },
   navBtn: {
     width: 36, height: 36, borderRadius: 10,
@@ -534,11 +629,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F1F5F9',
     padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
     marginBottom: 14,
   },
   weekRow: {
@@ -589,11 +679,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F1F5F9',
     padding: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
   },
   detailHeader: {
     flexDirection: 'row',
@@ -637,6 +722,38 @@ const styles = StyleSheet.create({
   detailValue: { fontSize: 12, fontWeight: '700', color: C.softGray },
   noDataWrap: { paddingVertical: 24, alignItems: 'center' },
   noDataText: { fontSize: 12, color: C.softGray },
+
+  // Holiday Detail
+  holidayDetailBody: {
+    paddingVertical: 4,
+  },
+  holidayDetailName: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: C.charcoal,
+    marginBottom: 10,
+  },
+  holidayDetailMeta: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  holidayTypeBadge: {
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  holidayTypeBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'capitalize',
+  },
+  holidayDetailDesc: {
+    fontSize: 12,
+    color: C.midGray,
+    lineHeight: 18,
+    marginTop: 4,
+  },
 });
 
 export default CalendarScreen;

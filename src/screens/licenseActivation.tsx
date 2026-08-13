@@ -5,7 +5,7 @@ import {
   ActivityIndicator, Animated, Image,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path, Rect } from 'react-native-svg';
+import Svg, { Path, Rect, Circle } from 'react-native-svg';
 import { License } from '../utils/license';
 
 const C = {
@@ -28,6 +28,13 @@ const KeyIcon = () => (
   </Svg>
 );
 
+const UserIcon = () => (
+  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Circle cx="12" cy="8" r="4" stroke={C.softGray} strokeWidth="1.8" />
+    <Path d="M4 20c0-4 3.582-7 8-7s8 3 8 7" stroke={C.softGray} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
 const DeviceIcon = () => (
   <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
     <Rect x="5" y="2" width="14" height="20" rx="2" stroke={C.softGray} strokeWidth="1.8" />
@@ -37,6 +44,7 @@ const DeviceIcon = () => (
 
 const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
   const [licenseKey, setLicenseKey]   = useState('');
+  const [userName, setUserName]       = useState('');
   const [deviceId, setDeviceId]       = useState('');
   const [loading, setLoading]         = useState(false);
   const [error, setError]             = useState<string | null>(null);
@@ -44,6 +52,7 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
   const [initLoading, setInitLoading] = useState(true);
 
   const licenseRef   = useRef<TextInput>(null);
+  const userNameRef  = useRef<TextInput>(null);
   const fadeAnim     = useRef(new Animated.Value(0)).current;
   const slideAnim    = useRef(new Animated.Value(24)).current;
 
@@ -80,7 +89,7 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
       return;
     }
 
-    const result = await License.register(licenseKey.trim(), deviceId);
+    const result = await License.register(licenseKey.trim(), deviceId, userName.trim());
     setLoading(false);
 
     if (result.success) {
@@ -132,6 +141,27 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
                       autoCorrect={false}
                       returnKeyType="done"
                       onSubmitEditing={handleActivate}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.fieldGroup}>
+                  <Text style={styles.label}>Username</Text>
+                  <View style={styles.inputWrap}>
+                    <View style={styles.inputIcon}><UserIcon /></View>
+                    <TextInput
+                      ref={userNameRef}
+                      style={styles.input}
+                      placeholder="Enter your username"
+                      placeholderTextColor={C.softGray}
+                      value={userName}
+                      onChangeText={setUserName}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="email-address"
+                      returnKeyType="next"
+                      onSubmitEditing={() => licenseRef.current?.focus()}
+                      blurOnSubmit={false}
                     />
                   </View>
                 </View>

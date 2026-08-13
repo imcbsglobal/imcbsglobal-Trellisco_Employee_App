@@ -17,6 +17,7 @@ export interface LicenseEntry {
   licenseKey: string;
   deviceId: string;
   deviceName?: string;
+  userName?: string;
 }
 
 let _clientId:    string | null = null;
@@ -125,7 +126,7 @@ export const License = {
     return _deviceName;
   },
 
-  async register(licenseKey: string, deviceId: string): Promise<{ success: boolean; message: string }> {
+  async register(licenseKey: string, deviceId: string, userName?: string): Promise<{ success: boolean; message: string }> {
     const deviceName = _deviceName || (await this.initDeviceName());
     try {
       const lookupRes = await fetch(BASE_API_URL, { method: 'GET', headers: { 'Content-Type': 'application/json' } });
@@ -144,6 +145,7 @@ export const License = {
           license_key: licenseKey,
           device_id: deviceId,
           device_name: deviceName,
+          user_name: userName || '',
         }),
       });
 
@@ -164,6 +166,7 @@ export const License = {
         licenseKey,
         deviceId,
         deviceName,
+        userName,
       };
       _licenses.push(entry);
       _activeIndex = _licenses.length - 1;

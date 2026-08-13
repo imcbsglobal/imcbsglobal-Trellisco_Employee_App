@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -12,12 +12,15 @@ import {
   Alert,
   TextInput,
   Modal,
+  RefreshControl,
+  KeyboardAvoidingView,
 } from 'react-native';
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth, fetchWithAuth } from '../utils/auth';
 import { License } from '../utils/license';
-import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
+import Skeleton from '../components/Skeleton';
+import ErrorState from '../components/ErrorState';
 
 
 const C = {
@@ -39,45 +42,43 @@ interface ProfileData {
   work_location: string;
 }
 
-const WORK_LOCATION_LABELS: Record<string, string> = {
-  IN_OFFICE: 'In Office',
-  REMOTE:    'Remote',
-  HYBRID:    'Hybrid',
-};
+const FAQ_ITEMS: { q: string; a: string }[] = [
+  {
+    q: 'How do I check in and check out?',
+    a: 'Tap "Punch In" when you arrive at the office and "Punch Out" when you leave, from the Home screen. Your times are recorded and shown on the attendance card.',
+  },
+  {
+    q: 'Why does check-in need my location?',
+    a: 'Punching in and out records your GPS location for office geo-tagging. Make sure location access is enabled for the app, otherwise punching will not work.',
+  },
+  {
+    q: 'What if I get "Already checked in" or "Already checked out"?',
+    a: 'You can only punch in and out once per day, so duplicate punches are blocked automatically. If the recorded time looks incorrect, contact HR to fix it.',
+  },
+  {
+    q: 'What if I forgot to punch in or out?',
+    a: 'Submit a "Late / Early" request from the Requests tab to explain your late arrival or early departure. For a missed punch-out, reach out to HR to correct your attendance.',
+  },
+  {
+    q: 'How do I apply for leave?',
+    a: 'Open the Requests tab, choose "Leave", pick the leave type, select Full Day or Half Day, add a reason, and submit. The request will be reviewed by the approver.',
+  },
+  {
+    q: 'What request types are available?',
+    a: 'You can raise Leave, Late/Early, WFH, and Salary requests from the Requests tab.',
+  },
+  {
+    q: 'How do I check my request status?',
+    a: 'Open the Requests tab and filter by category. Each request shows its current status (Pending, Approved, or Rejected), and it updates as the approver takes action.',
+  },
+];
 
-const MailIcon = ({ color }: { color: string }) => (
-  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-    <Rect x="2" y="4" width="20" height="16" rx="2" stroke={color} strokeWidth="1.8" />
-    <Path d="M2 8l10 6 10-6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
-  </Svg>
-);
-const MapPinIcon = ({ color }: { color: string }) => (
-  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-    <Path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7z"
-      stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
-    <Circle cx="12" cy="9" r="2.5" stroke={color} strokeWidth="1.8" />
-  </Svg>
-);
-const ShieldIcon = ({ color }: { color: string }) => (
-  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
-    <Path d="M12 2l8 3v5c0 5-3.5 9.74-8 11-4.5-1.26-8-6-8-11V5l8-3z"
-      stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
-  </Svg>
-);
-
-const LogoutIcon = ({ color }: { color: string }) => (
-  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-    <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Path d="M16 17l5-5-5-5M21 12H9" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-  </Svg>
-);
-
-const TrashIcon = ({ color }: { color: string }) => (
-  <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
-    <Path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <Path d="M10 11v6M14 11v6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
-  </Svg>
-);
+const WHATS_NEW: string[] = [
+  'Holiday alerts: a popup now lets you know when holiday.',
+  'New profile screen with a cleaner header and quick account actions.',
+  'Faster loading and smoother animations across the app.',
+  'Minor bug fixes and performance improvements.',
+];
 
 const LockIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -101,6 +102,53 @@ const EyeOffIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
   </Svg>
 );
 
+const ChevronIcon = ({ color, open }: { color: string; open: boolean }) => (
+  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none" style={open && { transform: [{ rotate: '180deg' }] }}>
+    <Path d="M6 9l6 6 6-6" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const ChevronRightIcon = ({ color }: { color: string }) => (
+  <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+    <Path d="M9 6l6 6-6 6" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const CloseIcon = ({ color }: { color: string }) => (
+  <Svg width={14} height={14} viewBox="0 0 24 24" fill="none">
+    <Path d="M6 6l12 12M18 6L6 18" stroke={color} strokeWidth="2" strokeLinecap="round" />
+  </Svg>
+);
+
+const ShieldIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M12 2l8 3.5v5.7c0 5-3.4 8.6-8 10.8-4.6-2.2-8-5.8-8-10.8V5.5L12 2z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    <Path d="M12 8v4" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <Circle cx="12" cy="15.5" r="0.5" fill={color} />
+  </Svg>
+);
+
+const SparkleIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    <Path d="M19 15l.9 2.6L22.5 18.5l-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9L19 15z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+  </Svg>
+);
+
+const SignOutIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <Path d="M16 17l5-5-5-5M21 12H9" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </Svg>
+);
+
+const TrashIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <Path d="M10 11v6M14 11v6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
 const ProfileScreen = () => {
   const navigation = useNavigation<any>();
   const fadeAnim  = useRef(new Animated.Value(0)).current;
@@ -109,6 +157,7 @@ const ProfileScreen = () => {
   const [profile, setProfile]   = useState<ProfileData | null>(null);
   const [loading, setLoading]   = useState(true);
   const [error, setError]       = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [logouting, setLogouting] = useState(false);
   const [showPasswordFields, setShowPasswordFields] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -118,12 +167,12 @@ const ProfileScreen = () => {
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [devTapCount, setDevTapCount] = useState(0);
-  const [showDevPopup, setShowDevPopup] = useState(false);
-  const [devToken, setDevToken] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
+  const [openFaq, setOpenFaq] = useState<number | null>(null);
+  const [showWhatsNew, setShowWhatsNew] = useState(false);
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [showRemoveLicenseModal, setShowRemoveLicenseModal] = useState(false);
 
   const handleSavePassword = async () => {
     setPwError(null);
@@ -180,69 +229,59 @@ const ProfileScreen = () => {
   };
 
   const handleRemoveLicense = () => {
-    Alert.alert(
-      'Remove License',
-      'This will log you out and clear the license. Continue?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove', style: 'destructive',
-          onPress: async () => {
-            setLogouting(true);
-            try {
-              await License.logout();
-            } catch {}
-            Auth.clear();
-            navigation.reset({ index: 0, routes: [{ name: 'LicenseActivation' }] });
-          },
-        },
-      ],
-    );
+    setShowRemoveLicenseModal(true);
   };
 
-  const handleDevTap = async () => {
-    const next = devTapCount + 1;
-    setDevTapCount(next);
-    if (next < 3) {
-      setToastMsg(`${3 - next} more tap${3 - next === 1 ? '' : 's'} to enable developer options`);
-    } else {
-      const deviceId = License.getDeviceId();
-      const token = deviceId ? await PushNotifications.getStoredToken(deviceId) : null;
-      setDevToken(token ?? 'No Expo push token found. Try restarting the app.');
-      setShowDevPopup(true);
-      setDevTapCount(0);
-    }
+  const confirmRemoveLicense = async () => {
+    setShowRemoveLicenseModal(false);
+    setLogouting(true);
+    try {
+      await License.logout();
+    } catch {}
+    Auth.clear();
+    navigation.reset({ index: 0, routes: [{ name: 'LicenseActivation' }] });
   };
 
-  useEffect(() => {
-    if (toastMsg) {
-      const t = setTimeout(() => setToastMsg(null), 2000);
-      return () => clearTimeout(t);
-    }
-  }, [toastMsg]);
+  const handleLogout = () => {
+    setShowLogoutModal(true);
+  };
 
-  useEffect(() => {
-    const fetchProfile = async () => {
-      try {
-        const response = await fetchWithAuth('https://trellisco.in/api/profile/', { method: 'GET' });
-        if (!response) throw new Error('Session expired. Please log in again.');
-        if (!response.ok) throw new Error(`Server error: ${response.status}`);
-        const json = await response.json();
-        setProfile({
-          username:      json.username,
-          email:         json.email,
-          role:          json.role,
-          profile_image: json.profile_image,
-          work_location: json.work_location,
-        });
-      } catch (err: any) {
-        setError(err.message ?? 'Failed to load profile');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchProfile();
+  const confirmLogout = () => {
+    setShowLogoutModal(false);
+    Auth.clear();
+    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+  };
+
+  const fetchProfile = useCallback(async () => {
+    try {
+      const response = await fetchWithAuth('https://trellisco.in/api/profile/', { method: 'GET' });
+      if (!response) throw new Error('Session expired. Please log in again.');
+      if (!response.ok) throw new Error(`Server error: ${response.status}`);
+      const json = await response.json();
+      setProfile({
+        username:      json.username,
+        email:         json.email,
+        role:          json.role,
+        profile_image: json.profile_image,
+        work_location: json.work_location,
+      });
+      setError(null);
+    } catch (err: any) {
+      setError(err.message ?? 'Failed to load profile');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await fetchProfile();
+    setRefreshing(false);
+  }, [fetchProfile]);
+
+  useEffect(() => {
+    fetchProfile();
+  }, [fetchProfile]);
 
   useEffect(() => {
     if (!loading) {
@@ -256,8 +295,12 @@ const ProfileScreen = () => {
   if (loading) {
     return (
       <View style={styles.centered}>
-        <ActivityIndicator size="large" color={C.blue} />
-        <Text style={styles.loadingText}>Loading profile…</Text>
+        <Skeleton width={88} height={88} borderRadius={44} style={{ marginBottom: 16 }} />
+        <Skeleton width={140} height={20} borderRadius={4} style={{ marginBottom: 8 }} />
+        <Skeleton width={180} height={12} borderRadius={4} style={{ marginBottom: 14 }} />
+        <Skeleton width={70} height={22} borderRadius={12} style={{ marginBottom: 28 }} />
+        <Skeleton height={140} width="100%" borderRadius={16} style={{ marginBottom: 12 }} />
+        <Skeleton height={50} width="100%" borderRadius={16} />
       </View>
     );
   }
@@ -265,7 +308,7 @@ const ProfileScreen = () => {
   if (error || !profile) {
     return (
       <View style={styles.centered}>
-        <Text style={styles.errorText}>{error ?? 'Something went wrong'}</Text>
+        <ErrorState message={error ?? 'Something went wrong'} onRetry={fetchProfile} />
       </View>
     );
   }
@@ -274,7 +317,6 @@ const ProfileScreen = () => {
     .split('.')
     .map((w: string) => w[0]?.toUpperCase() ?? '')
     .join('');
-  const workLocationLabel = WORK_LOCATION_LABELS[profile.work_location] ?? profile.work_location;
 
   return (
     <>
@@ -282,130 +324,110 @@ const ProfileScreen = () => {
       style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
       contentContainerStyle={styles.scrollContent}
       showsVerticalScrollIndicator={false}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.blue]} tintColor={C.blue} />}
     >
-      {/* ── Avatar Section ── */}
-      <View style={styles.avatarSection}>
-        <View style={styles.avatarOuter}>
-          {profile.profile_image ? (
-            <Image source={{ uri: profile.profile_image }} style={styles.avatarImage} />
-          ) : (
-            <View style={styles.avatarCircle}>
-              <Text style={styles.avatarText}>{initials}</Text>
-            </View>
-          )}
+      {/* ── Header ── */}
+      <View style={styles.header}>
+        <View style={styles.avatarCircle}>
+          <Text style={styles.avatarText}>{initials}</Text>
         </View>
-        <Text style={styles.name}>{profile.username}</Text>
-        <Text style={styles.email}>{profile.email}</Text>
-        <View style={styles.roleBadge}>
-          <View style={styles.roleDot} />
-          <Text style={styles.roleText}>{profile.role}</Text>
+        <View style={styles.headerInfo}>
+          <Text style={styles.name}>{profile.username}</Text>
+          <Text style={styles.headerEmail} numberOfLines={1}>{profile.email}</Text>
+        </View>
+        <View style={styles.headerActions}>
+          <TouchableOpacity style={styles.iconBtn} onPress={handleRemoveLicense} activeOpacity={0.7} disabled={logouting} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            {logouting ? (
+              <ActivityIndicator color="#DC2626" size="small" />
+            ) : (
+              <TrashIcon color="#DC2626" size={18} />
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.iconBtn} onPress={handleLogout} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <SignOutIcon color="#DC2626" size={18} />
+          </TouchableOpacity>
         </View>
       </View>
 
-      {/* ── Details Card ── */}
+      {/* ── Account ── */}
+      <Text style={styles.sectionLabel}>Account</Text>
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Details</Text>
-
-        <View style={styles.detailRow}>
-          <View style={styles.detailIcon}>
-            <ShieldIcon color={C.blue} />
+        <TouchableOpacity
+          style={styles.menuRow}
+          onPress={() => { setShowPasswordFields(true); setPwError(null); setPwSuccess(null); }}
+          activeOpacity={0.6}
+        >
+          <View style={styles.menuLeft}>
+            <View style={styles.menuIcon}><ShieldIcon color={C.blue} /></View>
+            <View style={styles.menuText}>
+              <Text style={styles.menuLabel}>Change Password</Text>
+              <Text style={styles.menuSub}>Keep your account secure</Text>
+            </View>
           </View>
-          <View style={styles.detailContent}>
-            <Text style={styles.detailLabel}>Role</Text>
-            <Text style={styles.detailValue}>{profile.role}</Text>
+          <ChevronRightIcon color={C.softGray} />
+        </TouchableOpacity>
+        <View style={styles.hairline} />
+        <TouchableOpacity
+          style={styles.menuRow}
+          onPress={() => setShowWhatsNew(true)}
+          activeOpacity={0.6}
+        >
+          <View style={styles.menuLeft}>
+            <View style={styles.menuIcon}><SparkleIcon color={C.blue} /></View>
+            <View style={styles.menuText}>
+              <Text style={styles.menuLabel}>What's New?</Text>
+              <Text style={styles.menuSub}>See the latest updates</Text>
+            </View>
           </View>
-        </View>
-
-        <View style={styles.divider} />
-
-        <View style={styles.detailRow}>
-          <View style={styles.detailIcon}>
-            <MailIcon color={C.blue} />
-          </View>
-          <View style={styles.detailContent}>
-            <Text style={styles.detailLabel}>Email</Text>
-            <Text style={styles.detailValue}>{profile.email}</Text>
-          </View>
-        </View>
-
-        <View style={styles.divider} />
-
-        <View style={styles.detailRow}>
-          <View style={styles.detailIcon}>
-            <MapPinIcon color={C.blue} />
-          </View>
-          <View style={styles.detailContent}>
-            <Text style={styles.detailLabel}>Work Location</Text>
-            <Text style={styles.detailValue}>{workLocationLabel}</Text>
-          </View>
-        </View>
+          <ChevronRightIcon color={C.softGray} />
+        </TouchableOpacity>
       </View>
 
-      {/* ── Change Password ── */}
-      <TouchableOpacity
-        style={styles.card}
-        onPress={() => { setShowPasswordFields(true); setPwError(null); setPwSuccess(null); }}
-        activeOpacity={0.7}
-      >
-        <View style={styles.detailRow}>
-          <View style={styles.detailIcon}>
-            <LockIcon color={C.blue} />
-          </View>
-          <View style={styles.detailContent}>
-            <Text style={styles.detailLabel}>Password</Text>
-            <Text style={styles.detailValue}>Change your password</Text>
-          </View>
-        </View>
-      </TouchableOpacity>
+      {/* ── FAQ ── */}
+      <Text style={styles.sectionLabel}>Help & Support</Text>
+      <View style={styles.card}>
+        {FAQ_ITEMS.map((item, index) => {
+          const isOpen = openFaq === index;
 
-      {/* ── Developer Option ── */}
-      <TouchableOpacity
-        style={[styles.card, { marginTop: 12 }]}
-        onPress={handleDevTap}
-        activeOpacity={0.7}
-      >
-        <View style={styles.detailRow}>
-          <View style={styles.detailIcon}>
-            <LockIcon color={C.blue} />
-          </View>
-          <View style={styles.detailContent}>
-            <Text style={styles.detailLabel}>Developer Options</Text>
-          </View>
-        </View>
-      </TouchableOpacity>
+  return (
+            <View key={index}>
+              <TouchableOpacity
+                style={styles.faqItem}
+                onPress={() => setOpenFaq(isOpen ? null : index)}
+                activeOpacity={0.6}
+              >
+                <Text style={[styles.faqQuestion, isOpen && { color: C.blue }]}>{item.q}</Text>
+                <ChevronIcon color={isOpen ? C.blue : C.softGray} open={isOpen} />
+              </TouchableOpacity>
+              {isOpen && (
+                <View style={styles.faqAnswerWrap}>
+                  <Text style={styles.faqAnswer}>{item.a}</Text>
+                </View>
+              )}
+              {index < FAQ_ITEMS.length - 1 && <View style={styles.hairline} />}
+            </View>
+          );
+        })}
+      </View>
 
-      {/* ── Remove License ── */}
-      <TouchableOpacity
-        style={styles.removeBtn}
-        onPress={handleRemoveLicense}
-        activeOpacity={0.8}
-        disabled={logouting}
-      >
-        {logouting ? (
-          <ActivityIndicator color="#DC2626" size="small" />
-        ) : (
-          <>
-            <TrashIcon color="#DC2626" />
-            <Text style={styles.removeBtnText}>Remove License</Text>
-          </>
-        )}
-      </TouchableOpacity>
-
-      {/* ── App Version ── */}
       <View style={styles.versionContainer}>
-        <Text style={styles.versionText}>
-          TrellisCo 3.0.0
-        </Text>
+        <Text style={styles.versionText}>TrellisCo 3.6.0</Text>
       </View>
-      <View style={{ height: 24 }} />
     </Animated.ScrollView>
 
       {/* ── Password Change Modal ── */}
       <Modal transparent visible={showPasswordFields} animationType="fade" onRequestClose={() => setShowPasswordFields(false)}>
-        <View style={styles.pwOverlay}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.pwOverlay}>
           <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowPasswordFields(false)} />
           <View style={styles.pwCard}>
-            <Text style={styles.pwTitle}>Change Password</Text>
+            <View style={styles.pwHeader}>
+              <View style={styles.pwHeaderIcon}><LockIcon color={C.blue} size={18} /></View>
+              <Text style={styles.pwTitle}>Change Password</Text>
+              <Text style={styles.pwSubtitle}>Choose a new password to keep your account secure</Text>
+              <TouchableOpacity style={styles.pwCloseBtn} onPress={() => setShowPasswordFields(false)} activeOpacity={0.7}>
+                <CloseIcon color={C.midGray} />
+              </TouchableOpacity>
+            </View>
 
             {pwError && (
               <View style={styles.pwBannerError}>
@@ -421,101 +443,177 @@ const ProfileScreen = () => {
             <View style={styles.passwordField}>
               <Text style={styles.passwordLabel}>Current Password</Text>
               <View style={styles.passwordInputRow}>
-                  <TextInput
-                    style={styles.passwordInput}
-                    value={currentPassword}
-                    onChangeText={(v) => { setCurrentPassword(v); setPwError(null); }}
-                    secureTextEntry={!showCurrent}
-                    placeholder="Enter current password"
-                    placeholderTextColor={C.softGray}
-                  />
-                  <TouchableOpacity onPress={() => setShowCurrent(!showCurrent)} style={styles.eyeBtn}>
-                    {showCurrent ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
-                  </TouchableOpacity>
-                </View>
+                <View style={styles.passwordInputIcon}><LockIcon color={C.softGray} size={12} /></View>
+                <TextInput
+                  style={styles.passwordInput}
+                  value={currentPassword}
+                  onChangeText={(v) => { setCurrentPassword(v); setPwError(null); }}
+                  secureTextEntry={!showCurrent}
+                  placeholder="Enter current password"
+                  placeholderTextColor={C.softGray}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity onPress={() => setShowCurrent(!showCurrent)} style={styles.eyeBtn}>
+                  {showCurrent ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                </TouchableOpacity>
               </View>
-
-              <View style={styles.passwordField}>
-                <Text style={styles.passwordLabel}>New Password</Text>
-                <View style={styles.passwordInputRow}>
-                  <TextInput
-                    style={styles.passwordInput}
-                    value={newPassword}
-                    onChangeText={(v) => { setNewPassword(v); setPwError(null); }}
-                    secureTextEntry={!showNew}
-                    placeholder="Enter new password"
-                    placeholderTextColor={C.softGray}
-                  />
-                  <TouchableOpacity onPress={() => setShowNew(!showNew)} style={styles.eyeBtn}>
-                    {showNew ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-              <View style={styles.passwordField}>
-                <Text style={styles.passwordLabel}>Confirm New Password</Text>
-                <View style={styles.passwordInputRow}>
-                  <TextInput
-                    style={styles.passwordInput}
-                    value={confirmPassword}
-                    onChangeText={(v) => { setConfirmPassword(v); setPwError(null); }}
-                    secureTextEntry={!showConfirm}
-                    placeholder="Confirm new password"
-                    placeholderTextColor={C.softGray}
-                  />
-                  <TouchableOpacity onPress={() => setShowConfirm(!showConfirm)} style={styles.eyeBtn}>
-                    {showConfirm ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
-                  </TouchableOpacity>
-                </View>
-              </View>
-
-            <View style={styles.pwActions}>
-              <TouchableOpacity style={styles.pwCancelBtn} onPress={() => setShowPasswordFields(false)} activeOpacity={0.8}>
-                <Text style={styles.pwCancelText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.pwSaveBtn}
-                onPress={handleSavePassword}
-                activeOpacity={0.8}
-                disabled={passwordSaving}
-              >
-                {passwordSaving ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
-                  <Text style={styles.pwSaveText}>Save</Text>
-                )}
-              </TouchableOpacity>
             </View>
+
+            <View style={styles.passwordField}>
+              <Text style={styles.passwordLabel}>New Password</Text>
+              <View style={styles.passwordInputRow}>
+                <View style={styles.passwordInputIcon}><LockIcon color={C.softGray} size={12} /></View>
+                <TextInput
+                  style={styles.passwordInput}
+                  value={newPassword}
+                  onChangeText={(v) => { setNewPassword(v); setPwError(null); }}
+                  secureTextEntry={!showNew}
+                  placeholder="Enter new password"
+                  placeholderTextColor={C.softGray}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity onPress={() => setShowNew(!showNew)} style={styles.eyeBtn}>
+                  {showNew ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.passwordField}>
+              <Text style={styles.passwordLabel}>Confirm New Password</Text>
+              <View style={styles.passwordInputRow}>
+                <View style={styles.passwordInputIcon}><LockIcon color={C.softGray} size={12} /></View>
+                <TextInput
+                  style={styles.passwordInput}
+                  value={confirmPassword}
+                  onChangeText={(v) => { setConfirmPassword(v); setPwError(null); }}
+                  secureTextEntry={!showConfirm}
+                  placeholder="Confirm new password"
+                  placeholderTextColor={C.softGray}
+                  autoCapitalize="none"
+                />
+                <TouchableOpacity onPress={() => setShowConfirm(!showConfirm)} style={styles.eyeBtn}>
+                  {showConfirm ? <EyeOffIcon color={C.midGray} /> : <EyeIcon color={C.midGray} />}
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.pwSaveBtn, passwordSaving && styles.pwSaveBtnDisabled]}
+              onPress={handleSavePassword}
+              activeOpacity={0.8}
+              disabled={passwordSaving}
+            >
+              {passwordSaving ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.pwSaveText}>Update Password</Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.pwCancelBtn} onPress={() => setShowPasswordFields(false)} activeOpacity={0.7}>
+              <Text style={styles.pwCancelText}>Cancel</Text>
+            </TouchableOpacity>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
-      {/* ── Dev Options Popup ── */}
-      <Modal transparent visible={showDevPopup} animationType="fade" onRequestClose={() => setShowDevPopup(false)}>
+      {/* ── What's New Modal ── */}
+      <Modal transparent visible={showWhatsNew} animationType="fade" onRequestClose={() => setShowWhatsNew(false)}>
         <View style={styles.pwOverlay}>
-          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowDevPopup(false)} />
-          <View style={styles.pwCard}>
-            <Text style={styles.pwTitle}>Developer Options</Text>
-            <Text style={styles.devTokenLabel}>Expo Push Token</Text>
-            <Text style={styles.devTokenText} selectable>{devToken ?? ''}</Text>
-            <View style={styles.pwActions}>
-              <TouchableOpacity style={styles.pwCancelBtn} onPress={() => { PushNotifications.copyToClipboard(devToken ?? ''); setToastMsg('Copied to clipboard!'); }} activeOpacity={0.8}>
-                <Text style={styles.pwCancelText}>Copy</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.pwSaveBtn} onPress={() => setShowDevPopup(false)} activeOpacity={0.8}>
-                <Text style={styles.pwSaveText}>Close</Text>
+          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowWhatsNew(false)} />
+          <View style={styles.wnCard}>
+            <View style={styles.pwHeader}>
+              <View style={styles.pwHeaderIcon}><SparkleIcon color={C.blue} size={18} /></View>
+              <Text style={styles.pwTitle}>What's New?</Text>
+              <Text style={styles.pwSubtitle}>Latest updates in TrellisCo</Text>
+              <TouchableOpacity style={styles.pwCloseBtn} onPress={() => setShowWhatsNew(false)} activeOpacity={0.7}>
+                <CloseIcon color={C.midGray} />
               </TouchableOpacity>
             </View>
+            <View style={styles.wnBody}>
+              {WHATS_NEW.map((item, index) => (
+                <View key={index} style={styles.wnRow}>
+                  <View style={styles.wnDot} />
+                  <Text style={styles.wnText}>{item}</Text>
+                </View>
+              ))}
+            </View>
+            <TouchableOpacity style={styles.pwSaveBtn} onPress={() => setShowWhatsNew(false)} activeOpacity={0.8}>
+              <Text style={styles.pwSaveText}>Got it</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* ── Toast ── */}
-      {toastMsg && (
-        <View style={styles.toast}>
-          <Text style={styles.toastText}>{toastMsg}</Text>
+      {/* ── Logout Confirmation Modal ── */}
+      <Modal transparent visible={showLogoutModal} animationType="fade" onRequestClose={() => setShowLogoutModal(false)}>
+        <View style={styles.loOverlay}>
+          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowLogoutModal(false)} />
+          <View style={styles.loSheet}>
+            <TouchableOpacity style={styles.loCloseBtn} onPress={() => setShowLogoutModal(false)} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <CloseIcon color={C.midGray} />
+            </TouchableOpacity>
+            <View style={styles.loHandle} />
+            <Image source={require('../../assets/logout.png')} style={styles.loImage} resizeMode="contain" />
+            <Text style={styles.loTitle}>Sign Out?</Text>
+            <Text style={styles.loMessage}>Are you sure you want to sign out of your account?</Text>
+            <TouchableOpacity
+              style={styles.loCancelBtn}
+              onPress={() => setShowLogoutModal(false)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.loCancelText}>Stay Logged In</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.loConfirmBtn}
+              onPress={confirmLogout}
+              activeOpacity={0.8}
+            >
+              <SignOutIcon color="#fff" size={16} />
+              <Text style={styles.loConfirmText}>Sign Out</Text>
+            </TouchableOpacity>
+          </View>
         </View>
-      )}
+      </Modal>
+
+      {/* ── Remove License Confirmation Modal ── */}
+      <Modal transparent visible={showRemoveLicenseModal} animationType="fade" onRequestClose={() => setShowRemoveLicenseModal(false)}>
+        <View style={styles.loOverlay}>
+          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowRemoveLicenseModal(false)} />
+          <View style={styles.loSheet}>
+            <TouchableOpacity style={styles.loCloseBtn} onPress={() => setShowRemoveLicenseModal(false)} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <CloseIcon color={C.midGray} />
+            </TouchableOpacity>
+            <View style={styles.loHandle} />
+            <Image source={require('../../assets/license.png')} style={styles.rlImage} resizeMode="contain" />
+            <Text style={styles.loTitle}>Remove License?</Text>
+            <Text style={styles.loMessage}>You will need to reactivate your license again. Continue?</Text>
+            <TouchableOpacity
+              style={styles.loCancelBtn}
+              onPress={() => setShowRemoveLicenseModal(false)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.loCancelText}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.loConfirmBtn, logouting && styles.loConfirmBtnDisabled]}
+              onPress={confirmRemoveLicense}
+              activeOpacity={0.8}
+              disabled={logouting}
+            >
+              {logouting ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <>
+                  <TrashIcon color="#fff" size={16} />
+                  <Text style={styles.loConfirmText}>Remove License</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
     </>
   );
 };
@@ -526,143 +624,154 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: C.offWhite,
-    gap: 12,
   },
-  loadingText: {
-    fontSize: 13,
-    color: C.midGray,
-    fontWeight: '500',
-  },
-  errorText: {
-    fontSize: 13,
-    color: C.midGray,
-    fontWeight: '600',
-    textAlign: 'center',
-    paddingHorizontal: 24,
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
   scroll: {
     flex: 1,
     backgroundColor: C.offWhite,
   },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 24,
-    paddingBottom: 8,
-  },
 
-  // ── Avatar ──
-  avatarSection: {
+  // ── Header ──
+  header: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingBottom: 24,
-  },
-  avatarOuter: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: C.blueBg,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  avatarImage: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    gap: 16,
+    paddingTop: 8,
+    paddingBottom: 20,
   },
   avatarCircle: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
-    backgroundColor: C.white,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: '#DBEAFE',
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: {
-    fontSize: 24,
-    fontWeight: '800',
+    fontSize: 18,
+    fontWeight: '600',
     color: C.blue,
     letterSpacing: 1,
   },
+  headerInfo: {
+    alignItems: 'flex-start',
+    gap: 3,
+    flex: 1,
+  },
   name: {
-    fontSize: 20,
-    fontWeight: '800',
+    fontSize: 17,
+    fontWeight: '600',
     color: C.charcoal,
     letterSpacing: -0.4,
-    marginBottom: 4,
   },
-  email: {
-    fontSize: 13,
-    color: C.midGray,
+  headerEmail: {
+    fontSize: 12,
     fontWeight: '500',
-    marginBottom: 12,
+    color: C.midGray,
   },
-  roleBadge: {
+  headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: C.blueBg,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    gap: 8,
   },
-  roleDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: C.blue,
-  },
-  roleText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: C.blue,
+  iconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#FEF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#FECACA',
   },
 
-  // ── Details Card ──
+  // ── Cards ──
   card: {
     backgroundColor: C.white,
-    borderRadius: 16,
+    borderRadius: 18,
+    paddingVertical: 4,
+    marginBottom: 16,
     borderWidth: 0.5,
     borderColor: C.mist,
-    padding: 16,
   },
-  cardTitle: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: C.charcoal,
-    marginBottom: 16,
+  hairline: {
+    height: 0.5,
+    backgroundColor: C.mist,
+    marginLeft: 16,
   },
-  detailRow: {
+
+  // ── Menu ──
+  menuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  menuLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    flex: 1,
   },
-  detailIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+  menuText: {
+    flex: 1,
+  },
+  menuIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     backgroundColor: C.blueBg,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  detailContent: {
-    flex: 1,
-  },
-  detailLabel: {
-    fontSize: 11,
-    fontWeight: '500',
-    color: C.softGray,
-    marginBottom: 2,
-  },
-  detailValue: {
+  menuLabel: {
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
     color: C.charcoal,
   },
-  divider: {
-    height: 1,
-    backgroundColor: C.mist,
-    marginVertical: 14,
-    marginLeft: 48,
+  menuSub: {
+    fontSize: 11,
+    color: C.softGray,
+    marginTop: 2,
+  },
+
+  // ── FAQ ──
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: C.midGray,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginHorizontal: 4,
+    marginBottom: 10,
+  },
+  faqItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  faqQuestion: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '500',
+    color: C.charcoal,
+  },
+  faqAnswerWrap: {
+    paddingHorizontal: 16,
+    paddingBottom: 16,
+  },
+  faqAnswer: {
+    fontSize: 12,
+    lineHeight: 19,
+    color: C.midGray,
   },
 
   passwordField: {
@@ -671,20 +780,23 @@ const styles = StyleSheet.create({
   passwordLabel: {
     fontSize: 11,
     fontWeight: '500',
-    color: C.softGray,
+    color: C.charcoal,
     marginBottom: 6,
   },
   passwordInputRow: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: C.offWhite,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: C.mist,
   },
+  passwordInputIcon: {
+    paddingLeft: 12,
+  },
   passwordInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 13,
     color: C.charcoal,
     paddingVertical: Platform.OS === 'ios' ? 12 : 10,
     paddingHorizontal: 12,
@@ -692,19 +804,6 @@ const styles = StyleSheet.create({
   eyeBtn: {
     paddingHorizontal: 12,
     paddingVertical: 8,
-  },
-  savePasswordBtn: {
-    backgroundColor: C.blue,
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 4,
-  },
-  savePasswordText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#fff',
   },
 
   // ── Password Modal ──
@@ -720,6 +819,7 @@ const styles = StyleSheet.create({
   },
   pwCard: {
     width: '100%',
+    maxWidth: 420,
     backgroundColor: '#fff',
     borderRadius: 20,
     padding: 24,
@@ -729,36 +829,97 @@ const styles = StyleSheet.create({
     shadowRadius: 20,
     elevation: 12,
   },
-  pwTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: C.charcoal,
+  pwHeader: {
+    alignItems: 'center',
     marginBottom: 20,
-    textAlign: 'center',
   },
-  pwActions: {
+  pwHeaderIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: C.blueBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  pwTitle: {
+    fontSize: 17,
+    fontWeight: '600',
+    color: C.charcoal,
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  pwSubtitle: {
+    fontSize: 12,
+    color: C.midGray,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  pwCloseBtn: {
+    position: 'absolute',
+    top: -8,
+    right: -8,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.offWhite,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  wnCard: {
+    width: '100%',
+    maxWidth: 420,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 24,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 12,
+  },
+  wnBody: {
+    marginBottom: 20,
+  },
+  wnRow: {
     flexDirection: 'row',
-    gap: 12,
-    marginTop: 8,
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingVertical: 7,
+  },
+  wnDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: C.blue,
+    marginTop: 6,
+  },
+  wnText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+    color: C.charcoal,
   },
   pwCancelBtn: {
-    flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderRadius: 12,
-    backgroundColor: C.mist,
     alignItems: 'center',
+    marginTop: 4,
   },
   pwCancelText: {
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '500',
     color: C.midGray,
   },
   pwSaveBtn: {
-    flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderRadius: 12,
     backgroundColor: C.blue,
     alignItems: 'center',
+    marginTop: 6,
+  },
+  pwSaveBtnDisabled: {
+    opacity: 0.6,
   },
   pwSaveText: {
     fontSize: 14,
@@ -766,32 +927,15 @@ const styles = StyleSheet.create({
     color: '#fff',
   },
 
-  removeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: C.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#FECACA',
-    padding: 16,
-    marginTop: 20,
-  },
-  removeBtnText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#DC2626',
-  },
-
   // ── App Version ──
   versionContainer: {
     alignItems: 'center',
-    marginTop: 24,
+    marginTop: 8,
+    paddingBottom: 12,
   },
   versionText: {
-    fontSize: 12,
-    fontWeight: '500',
+    fontSize: 11,
+    fontWeight: '400',
     color: C.softGray,
   },
   pwBannerError: {
@@ -813,49 +957,100 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   pwBannerText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: C.charcoal,
-    textAlign: 'center',
-  },
-  devTokenLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '500',
-    color: C.softGray,
-    marginBottom: 6,
+    color: C.charcoal,
+    textAlign: 'center',
   },
-  devTokenText: {
-    fontSize: 11,
+
+  // ── Logout Confirmation Modal ──
+  loOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  loSheet: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    paddingBottom: 34,
+    alignItems: 'center',
+  },
+  loCloseBtn: {
+    position: 'absolute',
+    top: 14,
+    right: 16,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: C.offWhite,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1,
+  },
+  loHandle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: C.mist,
+    marginBottom: 12,
+  },
+  loImage: {
+    width: 280,
+    height: 280,
+    marginVertical: 4,
+  },
+  rlImage: {
+    width: 220,
+    height: 220,
+    marginVertical: 4,
+  },
+  loTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: C.charcoal,
+    marginTop: 4,
+  },
+  loMessage: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: C.midGray,
+    textAlign: 'center',
+    marginTop: 6,
+    marginBottom: 22,
+  },
+  loCancelBtn: {
+    width: '100%',
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: C.mist,
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  loCancelText: {
+    fontSize: 14,
     fontWeight: '600',
     color: C.charcoal,
-    backgroundColor: C.offWhite,
-    padding: 12,
-    borderRadius: 10,
-    overflow: 'hidden',
-    marginBottom: 16,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
-  toast: {
-    position: 'absolute',
-    bottom: 100,
-    left: 24,
-    right: 24,
-    backgroundColor: '#333',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+  loConfirmBtn: {
+    width: '100%',
+    flexDirection: 'row',
     alignItems: 'center',
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 14,
+    backgroundColor: '#DC2626',
   },
-  toastText: {
-    color: '#fff',
-    fontSize: 13,
+  loConfirmText: {
+    fontSize: 14,
     fontWeight: '600',
-    textAlign: 'center',
+    color: '#fff',
+  },
+  loConfirmBtnDisabled: {
+    opacity: 0.6,
   },
 });
 

@@ -2,7 +2,7 @@
   "expo": {
     "name": "TrellisCo",
     "slug": "TaskHRMSPro",
-    "version": "3.0.0",
+    "version": "3.6.0",
     "orientation": "portrait",
     "icon": "./app_icon/android/playstore-icon.png",
     "userInterfaceStyle": "light",
@@ -28,11 +28,12 @@
         },
         "ITSAppUsesNonExemptEncryption": false
       },
-      "bundleIdentifier": "com.trellisco.app"
+      "bundleIdentifier": "com.trellisco.app",
+      "buildNumber": "8"
     },
     "android": {
       "package": "com.trellisco.app",
-      "versionCode": 3,
+      "versionCode": 8,
       "adaptiveIcon": {
         "foregroundImage": "./app_icon/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
         "backgroundColor": "#ffffff"
@@ -47,15 +48,8 @@
       "expo-secure-store",
       "@react-native-community/datetimepicker",
       "expo-notifications",
-      [
-        "expo-build-properties",
-        {
-          "android": {
-            "usesFirebaseMessaging": true,
-            "googleServicesFile": "./google-services.json"
-          }
-        }
-      ]
+      "./plugins/withFirebaseInit",
+      "expo-build-properties"
     ],
     "extra": {
       "eas": {

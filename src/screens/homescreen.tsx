@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
@@ -17,6 +17,8 @@ import {
   ActivityIndicator,
   FlatList,
   Modal,
+  AppState,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path, Circle, Rect, Defs, LinearGradient as SvgGradient, Stop, G } from 'react-native-svg';
@@ -24,10 +26,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import RequestScreen, { AttendanceCalendarModal } from './requestscreen';
 import ProfileScreen from './profilescreen';
 import CalendarScreen from './calendarscreen';
-import ReportScreen from './reportscreen';
+import LoopScreen from './loopscreen';
 import OnboardingTour from './onboardingTour';
+import IndependenceDayModal from '../components/IndependenceDayModal';
 import { Auth, fetchWithAuth } from '../utils/auth';
+import { filterOwnRecords } from '../utils/attendance';
 import { License } from '../utils/license';
+import { shouldShowIndependenceDayPopup } from '../utils/independenceDay';
+import { fetchSettings, AttendanceSettings } from '../utils/settings';
 import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
@@ -67,7 +73,7 @@ const fetchAttendanceByDate = async (year: number, month: number, day: number): 
     const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
     if (!res || !res.ok) return null;
     const data = await res.json();
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
     const rec = list.find((item: any) => {
       if (!item.date) return false;
       const d = new Date(item.date);
@@ -90,8 +96,12 @@ const fetchTodayAttendance = async (): Promise<TodayAttendance | null> => {
     if (!res) return null;
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) return null;
-    const rec = (data.has_checked_in !== undefined)
+    let rec = (data.has_checked_in !== undefined)
       ? data : (data.attendance ?? (Array.isArray(data) ? data[0] : data));
+    if (rec && (Array.isArray(data) || Array.isArray(data.attendance))) {
+      const list: any[] = Array.isArray(data) ? data : data.attendance;
+      rec = filterOwnRecords(list)[0] ?? null;
+    }
     if (!rec) return null;
     const hasCheckedIn: boolean  = rec.has_checked_in  === true;
     const hasCheckedOut: boolean = rec.has_checked_out === true;
@@ -117,7 +127,8 @@ const fetchBreakStatus = async (): Promise<boolean> => {
       if (!res2) return false;
       const data2 = await res2.json().catch(() => null);
       if (!data2) return false;
-      const rec = data2.attendance ?? (Array.isArray(data2) ? data2[0] : data2);
+      const list: any[] = Array.isArray(data2) ? data2 : (Array.isArray(data2.attendance) ? data2.attendance : []);
+      const rec = list.length ? (filterOwnRecords(list)[0] ?? null) : (data2.attendance ?? data2);
       return rec?.on_break === true || rec?.is_on_break === true || false;
     }
     const data = await res.json().catch(() => null);
@@ -132,10 +143,11 @@ const fetchBreaksToday = async (): Promise<BreakRecord[]> => {
     const res = await fetchWithAuth(`${BASE_URL}/attendance/breaks/today/`, { method: 'GET' });
     if (!res || !res.ok) return [];
     const data = await res.json().catch(() => []);
-    if (Array.isArray(data)) return data;
-    if (Array.isArray(data.results)) return data.results;
-    if (Array.isArray(data.breaks)) return data.breaks;
-    return [];
+    let list: any[] = [];
+    if (Array.isArray(data)) list = data;
+    else if (Array.isArray(data.results)) list = data.results;
+    else if (Array.isArray(data.breaks)) list = data.breaks;
+    return filterOwnRecords(list);
   } catch { return []; }
 };
 
@@ -164,7 +176,9 @@ const fetchRequestStats = async (): Promise<RequestCounts> => {
       return cap(item.status ?? 'Pending');
     };
     const [leaves, lates, earlies] = await Promise.all([
-      toArr(leaveRes), toArr(lateRes), toArr(earlyRes),
+      toArr(leaveRes).then(filterOwnRecords),
+      toArr(lateRes).then(filterOwnRecords),
+      toArr(earlyRes).then(filterOwnRecords),
     ]);
     const all = [
       ...leaves.map((i: any) => extractStatus(i, 'Leave')),
@@ -194,7 +208,7 @@ const fetchMonthAttendance = async (year: number, month: number): Promise<MonthA
     const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
     if (!res || !res.ok) return { present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 };
     const data = await res.json();
-    const list: any[] = Array.isArray(data) ? data : (data.results ?? data.attendance ?? []);
+    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
     let present = 0, half = 0, leave = 0, absent = 0;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     let weekdays = 0;
@@ -260,6 +274,26 @@ const fetchUpcomingHolidays = async (): Promise<{ upcoming: Holiday[]; all: Holi
     });
     return { upcoming, all };
   } catch { return { upcoming: [], all: [] }; }
+};
+
+const findTodayHoliday = (holidays: Holiday[]): Holiday | null => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
+  for (const h of holidays) {
+    if (!h.date) continue;
+    const raw = h.date.slice(0, 10);
+    const parts = raw.split('-').map((p) => Number(p));
+    if (parts.length === 3 && parts[0] === y && parts[1] === m && parts[2] === d) {
+      return h;
+    }
+    const dt = new Date(h.date);
+    if (!isNaN(dt.getTime()) && dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return h;
+    }
+  }
+  return null;
 };
 
 const fetchAnnouncements = async (): Promise<Announcement[]> => {
@@ -400,9 +434,11 @@ const RequestIcon = ({ color, active }: { color: string; active?: boolean }) => 
   </Svg>
 );
 
-const ReportsIcon = ({ color }: { color: string }) => (
+const LoopIcon = ({ color, active }: { color: string; active?: boolean }) => (
   <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-    <Path d="M18 20V10M12 20V4M6 20v-6" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <Path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill={active ? color : 'none'} />
+    <Path d="M8 10.5h8M8 14h4" stroke={active ? '#fff' : color} strokeWidth="1.8" strokeLinecap="round" />
   </Svg>
 );
 
@@ -579,7 +615,7 @@ const FetchingGif = () => {
 // ── Home Screen ──────────────────────────────────────────────
 const HomeScreen = () => {
   const navigation = useNavigation<any>();
-  const [activeTab, setActiveTab] = useState<'home' | 'calendar' | 'request' | 'reports' | 'profile'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'calendar' | 'request' | 'loop' | 'profile'>('home');
   const [punchedIn, setPunchedIn] = useState(false);
   const [punchInTime, setPunchInTime] = useState<string | null>(null);
   const [punchOutTime, setPunchOutTime] = useState<string | null>(null);
@@ -602,13 +638,19 @@ const HomeScreen = () => {
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [upcomingHolidays, setUpcomingHolidays] = useState<Holiday[]>([]);
   const [allHolidays, setAllHolidays] = useState<Holiday[]>([]);
+  const [showIndependenceModal, setShowIndependenceModal] = useState(false);
+  const [isIndependenceDay, setIsIndependenceDay] = useState(false);
   const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
   const [customPickedDate, setCustomPickedDate] = useState(new Date());
   const [bannerIndex, setBannerIndex] = useState(0);
   const [showTour, setShowTour] = useState(false);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
+  const [showHolidayPopup, setShowHolidayPopup] = useState(false);
+  const [settings, setSettings] = useState<AttendanceSettings | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const bannerRef = useRef<FlatList>(null);
   const bannerIndexRef = useRef(0);
+  const holidayListRef = useRef<Holiday[]>([]);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(15)).current;
@@ -620,11 +662,66 @@ const HomeScreen = () => {
   const breakSlideAnim = useRef(new Animated.Value(300)).current;
   const blinkAnim = useRef(new Animated.Value(0)).current;
   const fetchingAnim = useRef(new Animated.Value(0)).current;
+  const holidayPopupAnim = useRef(new Animated.Value(0)).current;
+  const [showCelebration, setShowCelebration] = useState(false);
+  const celebrationParticlesRef = useRef<Animated.Value[][]>([]);
 
   const now = new Date();
   const currentMonth = now.getMonth();
   const currentYear = now.getFullYear();
   const monthDates = getMonthDates(currentYear, currentMonth);
+
+  const refreshData = useCallback(async () => {
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const apiData = await fetchTodayAttendance();
+    if (apiData !== null) {
+      const { inTime, outTime, hasCheckedIn, hasCheckedOut } = apiData;
+      setPunchInTime(inTime); setPunchOutTime(outTime);
+      setPunchedIn(hasCheckedIn && !hasCheckedOut);
+      try { await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut })); } catch {}
+    } else {
+      try {
+        const cached = await AsyncStorage.getItem(`punch_${todayKey}`);
+        if (cached) {
+          const { inTime, outTime, hasCheckedIn, hasCheckedOut } = JSON.parse(cached);
+          setPunchInTime(inTime ?? null); setPunchOutTime(outTime ?? null);
+          setPunchedIn(hasCheckedIn !== undefined ? (hasCheckedIn && !hasCheckedOut) : (!!inTime && !outTime));
+        }
+      } catch {}
+    }
+
+    const [breakStatus, breaks, reqStats, monthAtt, holidaysResult, announcements] = await Promise.all([
+      fetchBreakStatus(),
+      fetchBreaksToday(),
+      fetchRequestStats(),
+      fetchMonthAttendance(currentYear, currentMonth),
+      fetchUpcomingHolidays(),
+      fetchAnnouncements(),
+    ]);
+
+    setOnBreak(breakStatus);
+    setBreaksToday(breaks);
+    setRequestCounts(reqStats);
+    setMonthStats(monthAtt);
+    setUpcomingHolidays(holidaysResult.upcoming);
+    setAllHolidays(holidaysResult.all);
+    holidayListRef.current = holidaysResult.all;
+    setAnnouncements(announcements);
+    bannerSlideCountRef.current = 1 + announcements.length;
+
+    // Check for Independence Day announcement and show modal once per session
+    const isIndDay = shouldShowIndependenceDayPopup(announcements);
+    setIsIndependenceDay(isIndDay);
+    if (isIndDay) {
+      setShowIndependenceModal(true);
+    }
+  }, []);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await refreshData();
+    setRefreshing(false);
+  }, [refreshData]);
 
   useEffect(() => {
     Animated.parallel([
@@ -636,40 +733,16 @@ const HomeScreen = () => {
       if (val !== 'true') setShowTour(true);
     });
 
-    const loadAttendance = async () => {
-      const todayKey = new Date().toISOString().slice(0, 10);
-      const apiData = await fetchTodayAttendance();
-      if (apiData !== null) {
-        const { inTime, outTime, hasCheckedIn, hasCheckedOut } = apiData;
-        setPunchInTime(inTime); setPunchOutTime(outTime);
-        setPunchedIn(hasCheckedIn && !hasCheckedOut);
-        try { await AsyncStorage.setItem(`punch_${todayKey}`, JSON.stringify({ inTime, outTime, hasCheckedIn, hasCheckedOut })); } catch {}
-        return;
+    refreshData().then(() => {
+      if (findTodayHoliday(holidayListRef.current)) {
+        showHolidayPopupFn();
       }
-      try {
-        const cached = await AsyncStorage.getItem(`punch_${todayKey}`);
-        if (cached) {
-          const { inTime, outTime, hasCheckedIn, hasCheckedOut } = JSON.parse(cached);
-          setPunchInTime(inTime ?? null); setPunchOutTime(outTime ?? null);
-          setPunchedIn(hasCheckedIn !== undefined ? (hasCheckedIn && !hasCheckedOut) : (!!inTime && !outTime));
-        }
-      } catch {}
-    };
-    loadAttendance();
+    });
+
     const deviceId = License.getDeviceId();
     if (deviceId) {
       PushNotifications.register(deviceId);
     }
-
-    fetchBreakStatus().then(status => setOnBreak(status));
-    fetchBreaksToday().then(data => setBreaksToday(data));
-    fetchRequestStats().then(stats => setRequestCounts(stats));
-    fetchMonthAttendance(currentYear, currentMonth).then(stats => setMonthStats(stats));
-    fetchUpcomingHolidays().then(({ upcoming, all }) => { setUpcomingHolidays(upcoming); setAllHolidays(all); });
-    fetchAnnouncements().then(list => {
-      setAnnouncements(list);
-      bannerSlideCountRef.current = 1 + list.length;
-    });
 
     const autoSlide = setInterval(() => {
       const count = bannerSlideCountRef.current;
@@ -680,7 +753,7 @@ const HomeScreen = () => {
       setBannerIndex(next);
     }, 4000);
     return () => clearInterval(autoSlide);
-  }, []);
+  }, [refreshData]);
 
   useEffect(() => {
     const isToday = selectedDate === new Date().getDate() &&
@@ -740,6 +813,21 @@ const HomeScreen = () => {
       useNativeDriver: true,
     }).start();
   }, [showFetching]);
+
+  // ── Poll attendance settings ──
+  const POLL_INTERVAL = 3_000;
+  useEffect(() => {
+    const poll = async () => {
+      const s = await fetchSettings();
+      if (s) setSettings(s);
+    };
+    poll();
+    const id = setInterval(poll, POLL_INTERVAL);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') poll();
+    });
+    return () => { clearInterval(id); sub.remove(); };
+  }, []);
 
   const doPunch = async (action: 'in' | 'out') => {
     const endpoint = action === 'in' ? `${BASE_URL}/attendance/check-in/` : `${BASE_URL}/attendance/check-out/`;
@@ -901,11 +989,59 @@ const HomeScreen = () => {
     });
   };
 
+  const showHolidayPopupFn = () => {
+    holidayPopupAnim.setValue(0);
+    setShowHolidayPopup(true);
+    Animated.timing(holidayPopupAnim, { toValue: 1, duration: 300, useNativeDriver: true }).start();
+  };
+
+  const dismissHolidayPopup = () => {
+    Animated.timing(holidayPopupAnim, { toValue: 0, duration: 200, useNativeDriver: true }).start(() => {
+      setShowHolidayPopup(false);
+    });
+  };
+
+  const triggerCelebration = () => {
+    const COLORS = ['#FF9933', '#FFFFFF', '#138808', '#000080', '#FFD700'];
+    const PARTICLE_COUNT = 40;
+    const particles: Animated.Value[][] = [];
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const angle = (Math.PI * 2 * i) / PARTICLE_COUNT + (Math.random() - 0.5) * 0.5;
+      const distance = 150 + Math.random() * 200;
+      const targetX = Math.cos(angle) * distance;
+      const targetY = -(Math.sin(angle) * distance + 100);
+
+      const x = new Animated.Value(0);
+      const y = new Animated.Value(0);
+      const opacity = new Animated.Value(1);
+      const rotate = new Animated.Value(0);
+      const scale = new Animated.Value(0.5 + Math.random() * 0.5);
+
+      particles.push([x, y, opacity, rotate, scale]);
+
+      Animated.parallel([
+        Animated.timing(x, { toValue: targetX, duration: 600, useNativeDriver: true }),
+        Animated.timing(y, { toValue: targetY, duration: 600, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 0, duration: 800, delay: 200, useNativeDriver: true }),
+        Animated.timing(rotate, { toValue: 3 + Math.random() * 4, duration: 800, useNativeDriver: true }),
+        Animated.timing(scale, { toValue: 0, duration: 800, useNativeDriver: true }),
+      ]).start();
+    }
+
+    celebrationParticlesRef.current = particles;
+    setShowCelebration(true);
+
+    setTimeout(() => {
+      setShowCelebration(false);
+      celebrationParticlesRef.current = [];
+    }, 1000);
+  };
+
   const handleLogout = () => {
     Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: () => {
-        AsyncStorage.removeItem('onboarding_tour_done_v1');
         Auth.clear();
         navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
       }},
@@ -948,13 +1084,7 @@ const HomeScreen = () => {
   const isViewingToday = selectedDate === new Date().getDate() &&
     currentMonth === new Date().getMonth() &&
     currentYear === new Date().getFullYear();
-  const isPastDate = !isViewingToday && (() => {
-    const sel = new Date(currentYear, currentMonth, selectedDate);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return sel < today;
-  })();
-  const pastDateLocked = isPastDate && !punchOutTime;
+  const isDateLocked = !isViewingToday;
   const breakMinutes = isViewingToday ? calcTotalBreakMinutes(breaksToday) : 0;
   const totalHoursDisplay = calcHours(punchInTime, punchOutTime, breakMinutes);
 
@@ -962,7 +1092,7 @@ const HomeScreen = () => {
     { key: 'home',     label: 'Home',     Icon: HomeIcon },
     { key: 'calendar', label: 'Calendar',  Icon: CalendarNavIcon },
     { key: 'request',  label: 'Request',   Icon: RequestIcon },
-    { key: 'reports',  label: 'Reports',   Icon: ReportsIcon },
+    { key: 'loop',     label: 'Loop',      Icon: LoopIcon },
     { key: 'profile',  label: 'Profile',   Icon: ProfileIcon },
   ] as const;
 
@@ -976,8 +1106,8 @@ const HomeScreen = () => {
         <ProfileScreen />
       ) : activeTab === 'calendar' ? (
         <CalendarScreen />
-      ) : activeTab === 'reports' ? (
-        <ReportScreen />
+      ) : activeTab === 'loop' ? (
+        <LoopScreen />
       ) : (
         <>
         <AttendanceCalendarModal visible={calVisible} onClose={() => setCalVisible(false)} />
@@ -985,6 +1115,7 @@ const HomeScreen = () => {
           style={[styles.scroll, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}
           contentContainerStyle={styles.scrollContent}
           showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[C.blue]} tintColor={C.blue} />}
         >
           {/* ── Header ── */}
           <View style={styles.header}>
@@ -1017,11 +1148,7 @@ const HomeScreen = () => {
                 const slides: { greeting: string; subtext: string }[] = [
                   { greeting: `Hello ${user.name.split(' ')[0]}`, subtext: getMotivation() },
                 ];
-                if (announcements.length > 0) {
-                  announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content }));
-                } else {
-                  slides.push({ greeting: 'Announcements', subtext: 'No new announcements' });
-                }
+                announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content }));
                 return slides;
               })()}
               keyExtractor={(_, i) => String(i)}
@@ -1033,19 +1160,34 @@ const HomeScreen = () => {
                 bannerIndexRef.current = idx;
                 setBannerIndex(idx);
               }}
-              renderItem={({ item }) => (
-                <View style={styles.heroBanner}>
-                  <View style={styles.heroContent}>
-                    <Text style={styles.heroGreeting}>{item.greeting}</Text>
-                    <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+              renderItem={({ item }) =>
+                isIndependenceDay ? (
+                  <LinearGradient
+                    colors={['#FF9933', '#FFFFFF', '#138808']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.heroBanner}
+                  >
+                    <View style={styles.heroContent}>
+                      <Text style={styles.heroGreeting}>{item.greeting}</Text>
+                      <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                    </View>
+                    <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
+                  </LinearGradient>
+                ) : (
+                  <View style={styles.heroBanner}>
+                    <View style={styles.heroContent}>
+                      <Text style={styles.heroGreeting}>{item.greeting}</Text>
+                      <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                    </View>
+                    <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
                   </View>
-                  <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
-                </View>
-              )}
+                )
+              }
             />
             <View style={styles.bannerDots}>
               {(() => {
-                const count = 1 + Math.max(announcements.length, 1);
+                const count = announcements.length > 0 ? 1 + announcements.length : 1;
                 return Array.from({ length: count }, (_, i) => (
                   <View key={i} style={[styles.bannerDot, i === bannerIndex && styles.bannerDotActive]} />
                 ));
@@ -1054,6 +1196,7 @@ const HomeScreen = () => {
           </View>
 
           {/* ── Punch Actions (2-column) ── */}
+          {(settings?.normal_checkin_enabled ?? true) && (
           <View style={styles.punchRow}>
             {punchedIn && isViewingToday ? (
               <View style={{ flex: 1, gap: 8 }}>
@@ -1129,22 +1272,22 @@ const HomeScreen = () => {
             ) : (
               <TouchableOpacity
                 onPress={() => doPunch('in')}
-                activeOpacity={pastDateLocked ? 1 : 0.85}
-                disabled={punchLoading || pastDateLocked}
+                activeOpacity={isDateLocked ? 1 : 0.85}
+                disabled={punchLoading || isDateLocked}
                 style={{ flex: 1 }}
               >
                 <LinearGradient
-                  colors={pastDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#3E8F87', '#5EADA3'] as any)}
+                  colors={isDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#3E8F87', '#5EADA3'] as any)}
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.punchInCard}
                 >
                   <View style={styles.punchCardIcon}>
-                    <ArrowInIcon color={pastDateLocked ? C.softGray : '#fff'} size={20} />
+                    <ArrowInIcon color={isDateLocked ? C.softGray : '#fff'} size={20} />
                   </View>
                   <View style={styles.punchCardTextWrap}>
                     <Text style={styles.punchCardLabel}>PUNCH IN</Text>
-                    <Text style={[styles.punchCardTime, { color: pastDateLocked ? C.softGray : '#fff' }]}>{punchInTime || '--:-- --'}</Text>
+                    <Text style={[styles.punchCardTime, { color: isDateLocked ? C.softGray : '#fff' }]}>{punchInTime || '--:-- --'}</Text>
                   </View>
                 </LinearGradient>
               </TouchableOpacity>
@@ -1152,26 +1295,27 @@ const HomeScreen = () => {
 
             <TouchableOpacity
               onPress={() => doPunch('out')}
-              activeOpacity={pastDateLocked && punchedIn ? 1 : 0.85}
-              disabled={punchLoading || (pastDateLocked && punchedIn)}
+              activeOpacity={isDateLocked ? 1 : 0.85}
+              disabled={punchLoading || isDateLocked}
               style={{ flex: 1 }}
             >
               <LinearGradient
-                colors={pastDateLocked && punchedIn ? (['#D1D5DB', '#E5E7EB'] as any) : (['#D96060', '#E6807F'] as any)}
+                colors={isDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#D96060', '#E6807F'] as any)}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 1 }}
                 style={[styles.punchOutCard, punchedIn && styles.punchOutCardEnlarged]}
               >
                 <View style={[styles.punchCardIcon, punchedIn && styles.punchCardIconEnlarged]}>
-                  <ArrowOutIcon color={pastDateLocked && punchedIn ? C.softGray : '#fff'} size={punchedIn ? 28 : 20} />
+                  <ArrowOutIcon color={isDateLocked ? C.softGray : '#fff'} size={punchedIn ? 28 : 20} />
                 </View>
                 <View style={punchedIn ? styles.punchCardTextWrapCentered : styles.punchCardTextWrap}>
                   <Text style={styles.punchCardLabel}>PUNCH OUT</Text>
-                  <Text style={[styles.punchCardTime, { color: pastDateLocked && punchedIn ? C.softGray : '#fff' }]}>{punchOutTime || '--:-- --'}</Text>
+                  <Text style={[styles.punchCardTime, { color: isDateLocked ? C.softGray : '#fff' }]}>{punchOutTime || '--:-- --'}</Text>
                 </View>
               </LinearGradient>
             </TouchableOpacity>
           </View>
+          )}
 
           {/* ── My Attendance ── */}
           <View style={styles.attendanceSection}>
@@ -1377,7 +1521,7 @@ const HomeScreen = () => {
                   const d = new Date(item.date);
                   const today = new Date();
                   today.setHours(0, 0, 0, 0);
-                  const diffDays = Math.ceil((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                  const diffDays = Math.round((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
                   const dayName = d.toLocaleDateString('en-IN', { weekday: 'short' });
                   const dayNum = d.getDate();
                   const monthName = d.toLocaleDateString('en-IN', { month: 'short' });
@@ -1500,7 +1644,7 @@ const HomeScreen = () => {
                   const d = new Date(item.date);
                   const today = new Date();
                   today.setHours(0, 0, 0, 0);
-                  const diffDays = Math.ceil((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                  const diffDays = Math.round((d.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
                   const dayName = d.toLocaleDateString('en-IN', { weekday: 'long' });
                   const dayNum = d.getDate();
                   const monthName = d.toLocaleDateString('en-IN', { month: 'short' });
@@ -1583,6 +1727,13 @@ const HomeScreen = () => {
           </View>
         </View>
       </Modal>
+
+      {/* ── Independence Day Modal ── */}
+      <IndependenceDayModal
+        visible={showIndependenceModal}
+        onDismiss={() => setShowIndependenceModal(false)}
+        onCelebrate={triggerCelebration}
+      />
 
       {/* ── Onboarding Tour ── */}
       <OnboardingTour
@@ -1693,6 +1844,69 @@ const HomeScreen = () => {
             </TouchableOpacity>
           </Animated.View>
         </Animated.View>
+      )}
+
+      {/* ── Today is a Holiday Popup ── */}
+      {showHolidayPopup && (
+        <Animated.View style={[styles.hpOverlay, { opacity: holidayPopupAnim }]}>
+          <Animated.View
+            style={[
+              styles.hpSheet,
+              {
+                transform: [
+                  {
+                    translateY: holidayPopupAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [320, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            <View style={styles.hpHandle} />
+            <View style={styles.hpImageWrap}>
+              <Image source={require('../../assets/dundumosi.png')} style={styles.hpImage} resizeMode="contain" />
+            </View>
+            <Text style={styles.hpTitle}>Today is a Holiday! 🎉</Text>
+            <Text style={styles.hpMsg}>Enjoy your day off.{'\n'}We'll see you on the next working day!</Text>
+            <TouchableOpacity style={styles.hpBtn} onPress={dismissHolidayPopup} activeOpacity={0.8}>
+              <Text style={styles.hpBtnText}>Got it</Text>
+            </TouchableOpacity>
+          </Animated.View>
+        </Animated.View>
+      )}
+
+      {/* ── Celebration Particles ── */}
+      {showCelebration && (
+        <View style={styles.celebrationContainer} pointerEvents="none">
+          {celebrationParticlesRef.current.map((vals, i) => {
+            const [x, y, opacity, rotate, scale] = vals;
+            const color = ['#FF9933', '#FFFFFF', '#138808', '#000080', '#FFD700'][i % 5];
+            const size = 6 + (i % 8);
+            return (
+              <Animated.View
+                key={i}
+                style={[
+                  styles.celebrationParticle,
+                  {
+                    backgroundColor: color,
+                    width: size,
+                    height: size,
+                    borderRadius: size / 2,
+                    opacity,
+                    transform: [
+                      { translateX: x },
+                      { translateY: y },
+                      { rotate: rotate.interpolate({ inputRange: [0, 10], outputRange: ['0deg', '720deg'] }) },
+                      { scale },
+                    ],
+                  },
+                ]}
+              />
+            );
+          })}
+        </View>
       )}
     </SafeAreaView>
   );
@@ -2318,6 +2532,54 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   errorDismissText: { fontSize: 14, fontWeight: '600', color: '#fff' },
+  hpOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'flex-end',
+    zIndex: 999,
+  },
+  hpSheet: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingTop: 10,
+    paddingBottom: 34,
+    paddingHorizontal: 24,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 18,
+    elevation: 12,
+  },
+  hpHandle: {
+    width: 42,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#E5E7EB',
+    marginBottom: 10,
+  },
+  hpImageWrap: {
+    width: '100%',
+    alignItems: 'center',
+    marginTop: 6,
+  },
+  hpImage: {
+    width: 240,
+    height: 190,
+  },
+  hpTitle: { fontSize: 20, fontWeight: '800', color: C.charcoal, textAlign: 'center', marginTop: 6 },
+  hpMsg: { fontSize: 14, color: C.midGray, textAlign: 'center', marginTop: 8, lineHeight: 20 },
+  hpBtn: {
+    marginTop: 22,
+    backgroundColor: C.blue,
+    paddingHorizontal: 48,
+    paddingVertical: 13,
+    borderRadius: 24,
+    alignSelf: 'stretch',
+    alignItems: 'center',
+  },
+  hpBtnText: { fontSize: 15, fontWeight: '700', color: '#fff' },
 
   // ── Break History Bottom Sheet ──
   bsOverlay: {
@@ -2453,6 +2715,16 @@ const styles = StyleSheet.create({
     width: 400,
     height: 400,
     resizeMode: 'contain',
+  },
+  celebrationContainer: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 999,
+  },
+  celebrationParticle: {
+    position: 'absolute',
+    bottom: '40%',
   },
 });
 

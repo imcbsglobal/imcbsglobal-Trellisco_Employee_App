@@ -135,7 +135,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
       await new Promise(r => setTimeout(r, 600));
       Auth.setDemoMode();
       setLoading(false);
-      navigation?.reset({ index: 1, routes: [{ name: 'Login' }, { name: 'Home' }] });
+      navigation?.reset({ index: 0, routes: [{ name: 'Home' }] });
       return;
     }
 
@@ -164,7 +164,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
           role: data?.role ?? '',
         });
       }
-      navigation?.reset({ index: 1, routes: [{ name: 'Login' }, { name: 'Home' }] });
+      navigation?.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err: any) {
       setLoginError('Network error: ' + err.message);
     } finally {
