@@ -78,6 +78,7 @@ const WHATS_NEW: string[] = [
   'New profile screen with a cleaner header and quick account actions.',
   'Faster loading and smoother animations across the app.',
   'Minor bug fixes and performance improvements.',
+  'Easy punch actions: quick check-in, check-out, and break controls from the Home dashboard.',
 ];
 
 const LockIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
@@ -258,11 +259,16 @@ const ProfileScreen = () => {
       if (!response) throw new Error('Session expired. Please log in again.');
       if (!response.ok) throw new Error(`Server error: ${response.status}`);
       const json = await response.json();
+      const rawImage: string | null = json.employee_profile_image ?? json.profile_image ?? null;
       setProfile({
         username:      json.username,
         email:         json.email,
         role:          json.role,
-        profile_image: json.profile_image,
+        profile_image: rawImage
+          ? (rawImage.startsWith('http')
+              ? rawImage
+              : `https://trellisco.in${rawImage.startsWith('/') ? '' : '/'}${rawImage}`)
+          : null,
         work_location: json.work_location,
       });
       setError(null);
@@ -329,7 +335,11 @@ const ProfileScreen = () => {
       {/* ── Header ── */}
       <View style={styles.header}>
         <View style={styles.avatarCircle}>
-          <Text style={styles.avatarText}>{initials}</Text>
+          {profile.profile_image ? (
+            <Image source={{ uri: profile.profile_image }} style={styles.avatarImage} />
+          ) : (
+            <Text style={styles.avatarText}>{initials}</Text>
+          )}
         </View>
         <View style={styles.headerInfo}>
           <Text style={styles.name}>{profile.username}</Text>
@@ -366,7 +376,6 @@ const ProfileScreen = () => {
           </View>
           <ChevronRightIcon color={C.softGray} />
         </TouchableOpacity>
-        <View style={styles.hairline} />
         <TouchableOpacity
           style={styles.menuRow}
           onPress={() => setShowWhatsNew(true)}
@@ -411,7 +420,7 @@ const ProfileScreen = () => {
       </View>
 
       <View style={styles.versionContainer}>
-        <Text style={styles.versionText}>TrellisCo 3.6.0</Text>
+        <Text style={styles.versionText}>TrellisCo 4.0.0</Text>
       </View>
     </Animated.ScrollView>
 
@@ -656,6 +665,11 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: C.blue,
     letterSpacing: 1,
+  },
+  avatarImage: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 26,
   },
   headerInfo: {
     alignItems: 'flex-start',

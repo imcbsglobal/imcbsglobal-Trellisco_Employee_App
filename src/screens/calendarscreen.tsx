@@ -402,13 +402,13 @@ const CalendarScreen = () => {
                   >
                     <View style={[
                       styles.cellInner,
-                      { backgroundColor: isSelected ? C.blue : isNotMarked ? 'transparent' : bg },
+                      { backgroundColor: isSelected ? C.blueBg : isNotMarked ? 'transparent' : bg },
                       isToday && !isSelected && styles.cellToday,
                       isNotMarked && styles.cellDashed,
                     ]}>
                       <Text style={[
                         styles.cellText,
-                        { color: isSelected ? '#fff' : (isHoliday ? C.charcoal : (isWeekend || isNotMarked ? C.softGray : C.charcoal)) },
+                        { color: isSelected ? C.blue : (isHoliday ? C.charcoal : (isWeekend || isNotMarked ? C.softGray : C.charcoal)) },
                         isSelected && { fontWeight: '800' },
                       ]}>
                         {day}
@@ -654,7 +654,16 @@ const styles = StyleSheet.create({
   },
   cellDashed: { borderWidth: 1.5, borderColor: C.mist, borderStyle: 'dashed' },
   cellToday: { borderWidth: 2, borderColor: C.blue },
-  cellSelected: {},
+  cellSelected: {
+    borderWidth: 2,
+    borderColor: C.blue,
+    backgroundColor: '#EFF4FF',
+    shadowColor: C.blue,
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 2,
+  },
   cellText: { fontSize: 13, fontWeight: '600' },
 
   // Legend

@@ -1,5 +1,13 @@
 # TRELLISCO-PRO
 
+## Documentation
+
+- [**Architecture**](ARCHITECTURE.md) — how the app is structured, state & data flow
+- [**API Contract**](API-CONTRACT.md) — every backend endpoint, payload, and response field the app uses
+- [**Developer Guide**](DEVELOPMENT.md) — setup, run, build, release, "where to change X"
+- [**Changelog**](CHANGELOG.md) — version history & known quirks
+- [**Contributors**](CONTRIBUTORS.md) — team credits
+
 ## Project Overview
 
 **TrellisCo (TaskHRMSPro)** is a production-ready Employee HRMS (Human Resource Management System) mobile application built with **React Native** and **Expo**. It enables employees to manage their daily attendance, breaks, and work-related requests entirely from their mobile device.

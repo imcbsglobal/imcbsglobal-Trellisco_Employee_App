@@ -19,6 +19,7 @@ import {
   Modal,
   AppState,
   RefreshControl,
+  Easing,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path, Circle, Rect, Defs, LinearGradient as SvgGradient, Stop, G } from 'react-native-svg';
@@ -29,10 +30,12 @@ import CalendarScreen from './calendarscreen';
 import LoopScreen from './loopscreen';
 import OnboardingTour from './onboardingTour';
 import IndependenceDayModal from '../components/IndependenceDayModal';
+import OnamExperience from '../components/OnamExperience';
 import { Auth, fetchWithAuth } from '../utils/auth';
 import { filterOwnRecords } from '../utils/attendance';
 import { License } from '../utils/license';
 import { shouldShowIndependenceDayPopup } from '../utils/independenceDay';
+import { shouldShowOnamExperience } from '../utils/onam';
 import { fetchSettings, AttendanceSettings } from '../utils/settings';
 import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
@@ -50,6 +53,9 @@ Notifications.setNotificationHandler({
 
 const BASE_URL = 'https://trellisco.in/api';
 
+// Onam full-screen experience: show at most once per app session
+let onamShownThisSession = false;
+
 const { width } = Dimensions.get('window');
 
 const formatTimeFromISO = (iso: string | null | undefined): string | null => {
@@ -59,6 +65,16 @@ const formatTimeFromISO = (iso: string | null | undefined): string | null => {
     if (isNaN(d.getTime())) return null;
     return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
   } catch { return null; }
+};
+
+const formatBreakElapsed = (ms: number): string => {
+  const totalSec = Math.floor(Math.max(0, ms) / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 };
 
 type TodayAttendance = {
@@ -630,6 +646,9 @@ const HomeScreen = () => {
   const errorPopupAnim = useRef(new Animated.Value(0)).current;
   const [onBreak, setOnBreak] = useState(false);
   const [breakLoading, setBreakLoading] = useState(false);
+  const [showPunchOutConfirm, setShowPunchOutConfirm] = useState(false);
+  const [breakElapsedMs, setBreakElapsedMs] = useState(0);
+  const breakStartRef = useRef<number | null>(null);
   const [requestInitialTab, setRequestInitialTab] = useState<'leave' | 'late' | 'early' | 'all'>('all');
   const [calVisible, setCalVisible] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date().getDate());
@@ -640,6 +659,7 @@ const HomeScreen = () => {
   const [allHolidays, setAllHolidays] = useState<Holiday[]>([]);
   const [showIndependenceModal, setShowIndependenceModal] = useState(false);
   const [isIndependenceDay, setIsIndependenceDay] = useState(false);
+  const [showOnamExperience, setShowOnamExperience] = useState(false);
   const [showCustomDatePicker, setShowCustomDatePicker] = useState(false);
   const [customPickedDate, setCustomPickedDate] = useState(new Date());
   const [bannerIndex, setBannerIndex] = useState(0);
@@ -648,6 +668,7 @@ const HomeScreen = () => {
   const [showHolidayPopup, setShowHolidayPopup] = useState(false);
   const [settings, setSettings] = useState<AttendanceSettings | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [profileImage, setProfileImage] = useState<string | null>(null);
   const bannerRef = useRef<FlatList>(null);
   const bannerIndexRef = useRef(0);
   const holidayListRef = useRef<Holiday[]>([]);
@@ -660,18 +681,36 @@ const HomeScreen = () => {
   const [breaksToday, setBreaksToday] = useState<BreakRecord[]>([]);
   const [breaksLoading, setBreaksLoading] = useState(false);
   const breakSlideAnim = useRef(new Animated.Value(300)).current;
-  const blinkAnim = useRef(new Animated.Value(0)).current;
   const fetchingAnim = useRef(new Animated.Value(0)).current;
   const holidayPopupAnim = useRef(new Animated.Value(0)).current;
   const [showCelebration, setShowCelebration] = useState(false);
   const celebrationParticlesRef = useRef<Animated.Value[][]>([]);
+  const [onamBurst, setOnamBurst] = useState<
+    { progress: Animated.Value; targetX: number; targetY: number; size: number; color: string; spin: number }[]
+  >([]);
 
   const now = new Date();
   const currentMonth = now.getMonth();
   const currentYear = now.getFullYear();
   const monthDates = getMonthDates(currentYear, currentMonth);
 
+  const fetchProfileImage = useCallback(async () => {
+    try {
+      const res = await fetchWithAuth(`${BASE_URL}/profile/`);
+      if (!res || !res.ok) return;
+      const json = await res.json().catch(() => null);
+      const raw: string | null = json?.employee_profile_image ?? json?.profile_image ?? null;
+      if (!raw || typeof raw !== 'string') { setProfileImage(null); return; }
+      setProfileImage(
+        raw.startsWith('http')
+          ? raw
+          : `https://trellisco.in${raw.startsWith('/') ? '' : '/'}${raw}`
+      );
+    } catch {}
+  }, []);
+
   const refreshData = useCallback(async () => {
+    fetchProfileImage();
     const todayKey = new Date().toISOString().slice(0, 10);
     const apiData = await fetchTodayAttendance();
     if (apiData !== null) {
@@ -699,7 +738,7 @@ const HomeScreen = () => {
       fetchAnnouncements(),
     ]);
 
-    setOnBreak(breakStatus);
+    setOnBreak(breakStatus || breaks.some(b => !b.break_end));
     setBreaksToday(breaks);
     setRequestCounts(reqStats);
     setMonthStats(monthAtt);
@@ -715,7 +754,13 @@ const HomeScreen = () => {
     if (isIndDay) {
       setShowIndependenceModal(true);
     }
-  }, []);
+
+    // Check for Onam announcement and play full-screen experience once per session
+    if (shouldShowOnamExperience(announcements) && !onamShownThisSession) {
+      onamShownThisSession = true;
+      setShowOnamExperience(true);
+    }
+  }, [fetchProfileImage]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -788,23 +833,10 @@ const HomeScreen = () => {
       fetchBreaksToday().then(data => {
         setBreaksToday(data);
         setBreaksLoading(false);
+        setOnBreak(data.some(b => !b.break_end));
       });
     }
   }, [breakSheetVisible]);
-
-  useEffect(() => {
-    if (onBreak) {
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(blinkAnim, { toValue: 1, duration: 500, useNativeDriver: true }),
-          Animated.timing(blinkAnim, { toValue: 0, duration: 500, useNativeDriver: true }),
-        ]),
-      ).start();
-    } else {
-      blinkAnim.setValue(0);
-      blinkAnim.stopAnimation();
-    }
-  }, [onBreak]);
 
   useEffect(() => {
     Animated.timing(fetchingAnim, {
@@ -813,6 +845,25 @@ const HomeScreen = () => {
       useNativeDriver: true,
     }).start();
   }, [showFetching]);
+
+  // ── Break elapsed timer (counts up while on break) ──
+  useEffect(() => {
+    if (!onBreak) {
+      breakStartRef.current = null;
+      setBreakElapsedMs(0);
+      return;
+    }
+    const ongoing = breaksToday.find(b => !b.break_end);
+    if (ongoing?.break_start && breakStartRef.current === null) {
+      const t = new Date(ongoing.break_start).getTime();
+      if (!Number.isNaN(t)) breakStartRef.current = t;
+    }
+    if (breakStartRef.current === null) breakStartRef.current = Date.now();
+    const id = setInterval(() => {
+      if (breakStartRef.current !== null) setBreakElapsedMs(Date.now() - breakStartRef.current);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [onBreak, breaksToday]);
 
   // ── Poll attendance settings ──
   const POLL_INTERVAL = 3_000;
@@ -1038,6 +1089,47 @@ const HomeScreen = () => {
     }, 1000);
   };
 
+  const ONAM_BURST_COLORS = ['#FF9933', '#FFD700', '#E53935', '#F06292', '#BA68C8', '#66BB6A'];
+
+  const triggerOnamCelebration = () => {
+    const COUNT = 22;
+    const particles: {
+      progress: Animated.Value;
+      targetX: number;
+      targetY: number;
+      size: number;
+      color: string;
+      spin: number;
+    }[] = [];
+
+    for (let i = 0; i < COUNT; i++) {
+      const angle = ((Math.PI * 2 * i) / COUNT) + (Math.random() - 0.5) * 0.4;
+      const distance = 150 + Math.random() * 230;
+      const progress = new Animated.Value(0);
+      particles.push({
+        progress,
+        targetX: Math.cos(angle) * distance,
+        targetY: -(Math.abs(Math.sin(angle)) * distance + 60),
+        size: 15 + Math.random() * 13,
+        color: ONAM_BURST_COLORS[i % ONAM_BURST_COLORS.length],
+        spin: 180 + Math.random() * 360,
+      });
+
+      Animated.sequence([
+        Animated.delay(i * 35),
+        Animated.timing(progress, {
+          toValue: 1,
+          duration: 1300,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+
+    setOnamBurst(particles);
+    setTimeout(() => setOnamBurst([]), 1750);
+  };
+
   const handleLogout = () => {
     Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
       { text: 'Cancel', style: 'cancel' },
@@ -1122,7 +1214,11 @@ const HomeScreen = () => {
             <View style={styles.headerLeft}>
               <View style={styles.avatarWrap}>
                 <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>{user.initials}</Text>
+                  {profileImage ? (
+                    <Image source={{ uri: profileImage }} style={styles.avatarImage} />
+                  ) : (
+                    <Text style={styles.avatarText}>{user.initials}</Text>
+                  )}
                 </View>
                 <View style={styles.onlineDot} />
               </View>
@@ -1195,106 +1291,48 @@ const HomeScreen = () => {
             </View>
           </View>
 
-          {/* ── Punch Actions (2-column) ── */}
+          {/* ── Punch Actions (always 2 equal buttons in a row) ── */}
           {(settings?.normal_checkin_enabled ?? true) && (
           <View style={styles.punchRow}>
-            {punchedIn && isViewingToday ? (
-              <View style={{ flex: 1, gap: 8 }}>
-                <TouchableOpacity
-                  onPress={() => doBreak('start')}
-                  activeOpacity={0.85}
-                  disabled={breakLoading}
-                  style={{ flex: 1 }}
-                >
-                  <LinearGradient
-                    colors={['#3E8F87', '#5EADA3']}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={styles.punchInCard}
-                  >
-                    <View style={styles.punchCardIcon}>
-                      <ArrowInIcon color="#fff" size={18} />
-                    </View>
-                    <View style={styles.punchCardTextWrap}>
-                      <Text style={styles.punchCardLabel}>BREAK IN</Text>
-                      <Text style={styles.punchCardTime}>{onBreak ? 'On Break' : 'Start'}</Text>
-                    </View>
-                  </LinearGradient>
-                </TouchableOpacity>
-                <View style={{ flex: 1 }}>
-                  <TouchableOpacity
-                    onPress={() => doBreak('end')}
-                    activeOpacity={0.85}
-                    disabled={breakLoading}
-                    style={{ flex: 1 }}
-                  >
-                    <LinearGradient
-                      colors={['#D97706', '#F59E0B']}
-                      start={{ x: 0, y: 0 }}
-                      end={{ x: 1, y: 1 }}
-                      style={styles.punchOutCard}
-                    >
-                      <View style={styles.punchCardIcon}>
-                        <ArrowOutIcon color="#fff" size={18} />
-                      </View>
-                      <View style={styles.punchCardTextWrap}>
-                        <Text style={styles.punchCardLabel}>BREAK OUT</Text>
-                        <Text style={styles.punchCardTime}>{onBreak ? 'End Break' : 'Not on break'}</Text>
-                      </View>
-                    </LinearGradient>
-                  </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                if (!punchedIn) doPunch('in');
+                else doBreak(onBreak ? 'end' : 'start');
+              }}
+              activeOpacity={isDateLocked ? 1 : 0.85}
+              disabled={punchLoading || breakLoading || isDateLocked}
+              style={{ flex: 1 }}
+            >
+              <LinearGradient
+                colors={
+                  isDateLocked
+                    ? (['#D1D5DB', '#E5E7EB'] as any)
+                    : !punchedIn
+                      ? (['#3E8F87', '#5EADA3'] as any)
+                      : onBreak
+                        ? (['#D97706', '#F59E0B'] as any)
+                        : (['#2563EB', '#3B82F6'] as any)
+                }
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.punchInCard}
+              >
+                <View style={styles.punchCardIcon}>
+                  <ArrowInIcon color={isDateLocked ? C.softGray : '#fff'} size={20} />
+                </View>
+                <View style={styles.punchCardTextWrap}>
+                  <Text style={styles.punchCardLabel}>
+                    {!punchedIn ? 'PUNCH IN' : onBreak ? 'RESUME WORK' : 'START BREAK'}
+                  </Text>
                   {onBreak && (
-                    <>
-                      <Animated.View
-                        pointerEvents="none"
-                        style={[
-                          styles.breakBorderBase,
-                          {
-                            borderColor: '#EF4444',
-                            opacity: blinkAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
-                          },
-                        ]}
-                      />
-                      <Animated.View
-                        pointerEvents="none"
-                        style={[
-                          styles.breakBorderBase,
-                          {
-                            borderColor: '#FFFFFF',
-                            opacity: blinkAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] }),
-                          },
-                        ]}
-                      />
-                    </>
+                    <Text style={styles.punchCardTime}>{formatBreakElapsed(breakElapsedMs)}</Text>
                   )}
                 </View>
-              </View>
-            ) : (
-              <TouchableOpacity
-                onPress={() => doPunch('in')}
-                activeOpacity={isDateLocked ? 1 : 0.85}
-                disabled={punchLoading || isDateLocked}
-                style={{ flex: 1 }}
-              >
-                <LinearGradient
-                  colors={isDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#3E8F87', '#5EADA3'] as any)}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.punchInCard}
-                >
-                  <View style={styles.punchCardIcon}>
-                    <ArrowInIcon color={isDateLocked ? C.softGray : '#fff'} size={20} />
-                  </View>
-                  <View style={styles.punchCardTextWrap}>
-                    <Text style={styles.punchCardLabel}>PUNCH IN</Text>
-                    <Text style={[styles.punchCardTime, { color: isDateLocked ? C.softGray : '#fff' }]}>{punchInTime || '--:-- --'}</Text>
-                  </View>
-                </LinearGradient>
-              </TouchableOpacity>
-            )}
+              </LinearGradient>
+            </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => doPunch('out')}
+              onPress={() => setShowPunchOutConfirm(true)}
               activeOpacity={isDateLocked ? 1 : 0.85}
               disabled={punchLoading || isDateLocked}
               style={{ flex: 1 }}
@@ -1303,14 +1341,13 @@ const HomeScreen = () => {
                 colors={isDateLocked ? (['#D1D5DB', '#E5E7EB'] as any) : (['#D96060', '#E6807F'] as any)}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 1 }}
-                style={[styles.punchOutCard, punchedIn && styles.punchOutCardEnlarged]}
+                style={styles.punchOutCard}
               >
-                <View style={[styles.punchCardIcon, punchedIn && styles.punchCardIconEnlarged]}>
-                  <ArrowOutIcon color={isDateLocked ? C.softGray : '#fff'} size={punchedIn ? 28 : 20} />
+                <View style={styles.punchCardIcon}>
+                  <ArrowOutIcon color={isDateLocked ? C.softGray : '#fff'} size={20} />
                 </View>
-                <View style={punchedIn ? styles.punchCardTextWrapCentered : styles.punchCardTextWrap}>
+                <View style={styles.punchCardTextWrap}>
                   <Text style={styles.punchCardLabel}>PUNCH OUT</Text>
-                  <Text style={[styles.punchCardTime, { color: isDateLocked ? C.softGray : '#fff' }]}>{punchOutTime || '--:-- --'}</Text>
                 </View>
               </LinearGradient>
             </TouchableOpacity>
@@ -1680,6 +1717,29 @@ const HomeScreen = () => {
         </View>
       </Modal>
 
+      {/* ── Punch Out Confirmation Modal ── */}
+      <Modal transparent visible={showPunchOutConfirm} animationType="fade" onRequestClose={() => setShowPunchOutConfirm(false)}>
+        <View style={styles.coOverlay}>
+          <TouchableOpacity style={styles.cdOverlayTouch} activeOpacity={1} onPress={() => setShowPunchOutConfirm(false)} />
+          <View style={styles.coCard}>
+            <Text style={styles.coTitle}>Punch out for today?</Text>
+            <Text style={styles.coDesc}>This will end your work shift.</Text>
+            <View style={styles.coActions}>
+              <TouchableOpacity style={styles.coCancelBtn} onPress={() => setShowPunchOutConfirm(false)} activeOpacity={0.8}>
+                <Text style={styles.coCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.coConfirmBtn}
+                onPress={() => { setShowPunchOutConfirm(false); doPunch('out'); }}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.coConfirmText}>Punch Out</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
       {/* ── Custom Date Picker Modal ── */}
       <Modal transparent visible={showCustomDatePicker} animationType="fade" onRequestClose={() => setShowCustomDatePicker(false)}>
         <View style={styles.cdOverlay}>
@@ -1733,6 +1793,15 @@ const HomeScreen = () => {
         visible={showIndependenceModal}
         onDismiss={() => setShowIndependenceModal(false)}
         onCelebrate={triggerCelebration}
+      />
+
+      {/* ── Onam Full-Screen Experience ── */}
+      <OnamExperience
+        visible={showOnamExperience}
+        onContinue={() => {
+          setShowOnamExperience(false);
+          triggerOnamCelebration();
+        }}
       />
 
       {/* ── Onboarding Tour ── */}
@@ -1908,6 +1977,92 @@ const HomeScreen = () => {
           })}
         </View>
       )}
+
+      {/* ── Onam Flower Burst ── */}
+      {onamBurst.length > 0 && (
+        <View style={styles.celebrationContainer} pointerEvents="none">
+          {onamBurst.map((p, i) => (
+            <Animated.View
+              key={i}
+              style={[
+                styles.onamBurstFlower,
+                {
+                  transform: [
+                    {
+                      translateX: p.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, p.targetX],
+                      }),
+                    },
+                    {
+                      translateY: p.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [0, p.targetY],
+                      }),
+                    },
+                    {
+                      rotate: p.progress.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['0deg', `${p.spin}deg`],
+                      }),
+                    },
+                    {
+                      scale: p.progress.interpolate({
+                        inputRange: [0, 0.35, 1],
+                        outputRange: [0, 1.25, 0.9],
+                      }),
+                    },
+                  ],
+                  opacity: p.progress.interpolate({
+                    inputRange: [0, 0.12, 0.7, 1],
+                    outputRange: [0, 1, 1, 0],
+                  }),
+                },
+              ]}
+            >
+              <View
+                style={{
+                  width: p.size * 2.2,
+                  height: p.size * 2.2,
+                  marginLeft: -p.size * 1.1,
+                  marginTop: -p.size * 1.1,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {[0, 72, 144, 216, 288].map((a) => (
+                  <View
+                    key={a}
+                    style={{
+                      position: 'absolute',
+                      transform: [{ rotate: `${a}deg` }, { translateY: -p.size * 0.55 }],
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: p.size * 0.72,
+                        height: p.size * 1.1,
+                        borderRadius: p.size * 0.36,
+                        marginLeft: -p.size * 0.36,
+                        marginTop: -p.size * 0.55,
+                        backgroundColor: p.color,
+                      }}
+                    />
+                  </View>
+                ))}
+                <View
+                  style={{
+                    width: p.size * 0.62,
+                    height: p.size * 0.62,
+                    borderRadius: p.size * 0.31,
+                    backgroundColor: '#FFD700',
+                  }}
+                />
+              </View>
+            </Animated.View>
+          ))}
+        </View>
+      )}
     </SafeAreaView>
   );
 };
@@ -1936,6 +2091,7 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   avatarText: { fontSize: 20, fontWeight: '700', color: C.charcoal },
+  avatarImage: { width: '100%', height: '100%', borderRadius: 26 },
   onlineDot: {
     position: 'absolute', bottom: 0, right: 0,
     width: 12, height: 12, borderRadius: 6,
@@ -2026,22 +2182,8 @@ const styles = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
   punchCardTextWrap: {},
-  punchCardLabel: { fontSize: 10, fontWeight: '700', color: 'rgba(255,255,255,0.85)', letterSpacing: 0.5, textTransform: 'uppercase' },
+  punchCardLabel: { fontSize: 12, fontWeight: '700', color: 'rgba(255,255,255,0.85)', letterSpacing: 0.5, textTransform: 'uppercase' },
   punchCardTime: { fontSize: 14, fontWeight: '700', color: '#fff', marginTop: 2 },
-  punchOutCardEnlarged: {
-    flexDirection: 'column',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 10,
-  },
-  punchCardIconEnlarged: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-  },
-  punchCardTextWrapCentered: {
-    alignItems: 'center',
-  },
 
   // ── My Attendance ──
   attendanceSection: {
@@ -2637,12 +2779,6 @@ const styles = StyleSheet.create({
   breakItemRight: { alignItems: 'flex-end' },
   breakItemDuration: { fontSize: 14, fontWeight: '700', color: C.charcoal },
   breakItemDurationLabel: { fontSize: 10, color: C.softGray, marginTop: 1 },
-  breakBorderBase: {
-    position: 'absolute',
-    top: -2, left: -2, right: -2, bottom: -2,
-    borderRadius: 16,
-    borderWidth: 1.5,
-  },
 
 
   // ── Custom Date Picker ──
@@ -2704,6 +2840,54 @@ const styles = StyleSheet.create({
   },
   cdDoneText: { fontSize: 14, fontWeight: '600', color: '#fff' },
 
+  // ── Punch Out Confirmation Modal ──
+  coOverlay: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 32,
+  },
+  coCard: {
+    width: '100%',
+    maxWidth: 320,
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    paddingVertical: 22,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 24,
+    elevation: 10,
+  },
+  coTitle: { fontSize: 17, fontWeight: '700', color: C.charcoal, textAlign: 'center' },
+  coDesc: { fontSize: 14, color: C.midGray, textAlign: 'center', marginTop: 6 },
+  coActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 20,
+    width: '100%',
+  },
+  coCancelBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: C.mist,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coCancelText: { fontSize: 14, fontWeight: '600', color: C.midGray },
+  coConfirmBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: C.red,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coConfirmText: { fontSize: 14, fontWeight: '600', color: '#fff' },
+
   // ── Placeholder / Construction ──
   placeholderScreen: {
     flex: 1,
@@ -2725,6 +2909,9 @@ const styles = StyleSheet.create({
   celebrationParticle: {
     position: 'absolute',
     bottom: '40%',
+  },
+  onamBurstFlower: {
+    position: 'absolute',
   },
 });
 

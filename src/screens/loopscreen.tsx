@@ -4,6 +4,7 @@ import {
   Animated,
   FlatList,
   Keyboard,
+  Modal,
   Platform,
   RefreshControl,
   StyleSheet,
@@ -13,7 +14,9 @@ import {
   View,
 } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
+import { LinearGradient } from 'expo-linear-gradient';
 import EmptyState from '../components/EmptyState';
+import { playReactionSound } from '../utils/sounds';
 
 const C = {
   charcoal: '#1E293B',
@@ -37,6 +40,10 @@ type LoopComment = {
   avatarColor: string;
 };
 
+type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'angry';
+
+type ReactionCounts = Record<ReactionType, number>;
+
 type LoopPost = {
   id: string;
   sender: string;
@@ -44,9 +51,18 @@ type LoopPost = {
   text: string;
   timestamp: string;
   avatarColor: string;
-  likes: number;
+  reactions: ReactionCounts;
   comments: LoopComment[];
 };
+
+const REACTIONS: { key: ReactionType; emoji: string; label: string }[] = [
+  { key: 'like',  emoji: '👍', label: 'Like' },
+  { key: 'love',  emoji: '❤️', label: 'Love' },
+  { key: 'haha',  emoji: '😄', label: 'Haha' },
+  { key: 'wow',   emoji: '😮', label: 'Wow' },
+  { key: 'sad',   emoji: '😢', label: 'Sad' },
+  { key: 'angry', emoji: '😠', label: 'Angry' },
+];
 
 const MOCK_POSTS: LoopPost[] = [
   {
@@ -56,7 +72,7 @@ const MOCK_POSTS: LoopPost[] = [
     text: 'Welcome to Loop! 🎉 Loop is our new engagement space where admins share updates, announcements, and important information with the whole team. This is just the beginning of a more connected workplace.',
     timestamp: '09:00 AM · Mon, 3 Aug',
     avatarColor: '#5D6ECC',
-    likes: 12,
+    reactions: { like: 9, love: 2, haha: 1, wow: 0, sad: 0, angry: 0 },
     comments: [
       {
         id: 'c1',
@@ -76,7 +92,7 @@ const MOCK_POSTS: LoopPost[] = [
     text: 'You\u2019re currently viewing a preview of Loop. Features like live messaging, instant reactions, and richer interactions are coming soon \u2014 we\u2019re working hard to bring you the full experience. Thank you for your understanding!',
     timestamp: '09:05 AM · Mon, 3 Aug',
     avatarColor: '#5D6ECC',
-    likes: 24,
+    reactions: { like: 15, love: 5, haha: 2, wow: 2, sad: 0, angry: 0 },
     comments: [
       {
         id: 'c2',
@@ -105,7 +121,7 @@ const MOCK_POSTS: LoopPost[] = [
     text: 'Soon you\u2019ll be able to engage with every post using comments and reactions, just like your favorite social apps. For now, everything you see here is informative. Stay tuned for the full launch \u2014 thank you for being part of this journey!',
     timestamp: '08:40 AM · Mon, 3 Aug',
     avatarColor: '#5D6ECC',
-    likes: 8,
+    reactions: { like: 6, love: 2, haha: 0, wow: 0, sad: 0, angry: 0 },
     comments: [
       {
         id: 'c4',
@@ -147,13 +163,6 @@ const SendIcon = ({ color }: { color: string }) => (
   </Svg>
 );
 
-const LikeIcon = ({ color, filled }: { color: string; filled?: boolean }) => (
-  <Svg width={18} height={18} viewBox="0 0 24 24" fill={filled ? color : 'none'}>
-    <Path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"
-      stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-  </Svg>
-);
-
 const CommentIcon = ({ color }: { color: string }) => (
   <Svg width={18} height={18} viewBox="0 0 24 24" fill="none">
     <Path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
@@ -168,10 +177,27 @@ const LoopScreen = () => {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [liked, setLiked] = useState<Record<string, boolean>>({});
+  const [myReactions, setMyReactions] = useState<Record<string, ReactionType | null>>({});
+  const [reactionPost, setReactionPost] = useState<string | null>(null);
   const [showReply, setShowReply] = useState<Record<string, boolean>>({});
   const [sentFeedback, setSentFeedback] = useState<Record<string, boolean>>({});
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const [showComingSoon, setShowComingSoon] = useState(false);
+  const comingSoonScale = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setShowComingSoon(true);
+      Animated.spring(comingSoonScale, { toValue: 1, friction: 7, useNativeDriver: true }).start();
+    }, 500);
+    return () => clearTimeout(t);
+  }, [comingSoonScale]);
+
+  const dismissComingSoon = useCallback(() => {
+    Animated.timing(comingSoonScale, { toValue: 0, duration: 180, useNativeDriver: true }).start(() =>
+      setShowComingSoon(false),
+    );
+  }, [comingSoonScale]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -222,6 +248,23 @@ const LoopScreen = () => {
     [drafts, sendingId],
   );
 
+  const toggleReaction = useCallback((postId: string, key: ReactionType) => {
+    setMyReactions((prev) => ({ ...prev, [postId]: prev[postId] === key ? null : key }));
+    playReactionSound();
+  }, []);
+
+  const countFor = (item: LoopPost, key: ReactionType, mine: ReactionType | null): number => {
+    return item.reactions[key] + (mine === key ? 1 : 0);
+  };
+
+  const totalReactions = (item: LoopPost, mine: ReactionType | null): number => {
+    let total = 0;
+    REACTIONS.forEach(({ key }) => {
+      total += countFor(item, key, mine);
+    });
+    return total;
+  };
+
   const renderComment = ({ item }: { item: LoopComment }) => (
     <View key={item.id} style={[styles.commentRow, item.isMe && styles.commentRowMe]}>
       <View style={[styles.commentAvatar, { backgroundColor: item.avatarColor }]}>
@@ -243,8 +286,9 @@ const LoopScreen = () => {
     const draft = drafts[item.id] ?? '';
     const canSend = !!draft.trim() && sendingId !== item.id;
     const isExpanded = expanded[item.id];
-    const isLiked = liked[item.id] ?? false;
-    const likeCount = item.likes + (isLiked ? 1 : 0);
+    const mine = myReactions[item.id] ?? null;
+    const totalReacts = totalReactions(item, mine);
+    const activeReaction = mine ? REACTIONS.find((r) => r.key === mine) : null;
     const hiddenCount = Math.max(0, item.comments.length - 2);
     const visibleComments = isExpanded ? item.comments : item.comments.slice(0, 2);
 
@@ -265,18 +309,22 @@ const LoopScreen = () => {
 
         <Text style={styles.postText}>{item.text}</Text>
 
-        {/* ── Like / Comment actions + inline reply ── */}
+        <View style={styles.actionsDivider} />
+
+        {/* ── React / Comment actions + inline reply ── */}
         <View style={styles.actionRow}>
           <TouchableOpacity
-            style={styles.actionBtn}
-            onPress={() => setLiked((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+            style={[styles.actionBtn, mine && styles.actionBtnActive]}
+            onPress={() => toggleReaction(item.id, 'like')}
+            onLongPress={() => setReactionPost(item.id)}
+            delayLongPress={400}
             activeOpacity={0.7}
           >
-            <LikeIcon color={isLiked ? '#D96060' : C.softGray} filled={isLiked} />
-            <Text style={[styles.actionLabel, isLiked && styles.actionLabelLiked]}>{likeCount}</Text>
+            <Text style={styles.reactBtnEmoji}>{activeReaction ? activeReaction.emoji : '👍'}</Text>
+            {totalReacts > 0 && <Text style={[styles.actionLabel, mine && styles.actionLabelActive]}>{totalReacts}</Text>}
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.actionBtn}
+            style={[styles.actionBtn, showReply[item.id] && styles.actionBtnActive]}
             onPress={() => setShowReply((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
             activeOpacity={0.7}
           >
@@ -379,6 +427,63 @@ const LoopScreen = () => {
           />
         )}
       </Animated.View>
+
+      {/* ── Reaction picker modal ── */}
+      <Modal transparent visible={!!reactionPost} animationType="fade" onRequestClose={() => setReactionPost(null)}>
+        <View style={styles.pickerOverlay}>
+          <TouchableOpacity style={styles.pickerOverlayTouch} activeOpacity={1} onPress={() => setReactionPost(null)} />
+          <View style={styles.pickerCard}>
+            {(() => {
+              const target = posts.find((p) => p.id === reactionPost);
+              if (!target) return null;
+              const mine = myReactions[target.id] ?? null;
+              return REACTIONS.map(({ key, emoji, label }) => {
+                const active = mine === key;
+                const count = countFor(target, key, mine);
+                return (
+                  <TouchableOpacity
+                    key={key}
+                    style={[styles.pickerRow, active && styles.pickerRowActive]}
+                    onPress={() => {
+                      toggleReaction(target.id, key);
+                      setReactionPost(null);
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={styles.pickerEmoji}>{emoji}</Text>
+                    <Text style={styles.pickerLabel}>{label}</Text>
+                    <Text style={styles.pickerCount}>{count}</Text>
+                    {active && <Text style={styles.pickerCheck}>✓</Text>}
+                  </TouchableOpacity>
+                );
+              });
+            })()}
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Coming Soon popup ── */}
+      <Modal transparent visible={showComingSoon} animationType="fade" onRequestClose={dismissComingSoon}>
+        <View style={styles.csOverlay}>
+          <TouchableOpacity style={styles.csBackdrop} activeOpacity={1} onPress={dismissComingSoon} />
+          <Animated.View style={[styles.csCard, { transform: [{ scale: comingSoonScale }] }]}>
+            <Text style={styles.csTitle}>Coming Soon</Text>
+            <Text style={styles.csMessage}>
+              We&apos;re crafting something exciting for Loop. This feature will be available soon — stay tuned!
+            </Text>
+            <TouchableOpacity onPress={dismissComingSoon} activeOpacity={0.85} style={styles.csButtonWrap}>
+              <LinearGradient
+                colors={['#5D6ECC', '#7B8AF0']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.csButton}
+              >
+                <Text style={styles.csButtonText}>OK</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+          </Animated.View>
+        </View>
+      </Modal>
     </View>
   );
 };
@@ -451,22 +556,129 @@ const styles = StyleSheet.create({
   postMeta: { fontSize: 11, color: C.softGray, marginTop: 1 },
   postText: { fontSize: 14, color: C.charcoal, lineHeight: 20 },
 
-  // ── Like / Comment actions ──
+  actionsDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
+    marginTop: 14,
+  },
+
+  // ── Reaction picker modal ──
+  pickerOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 40,
+  },
+  pickerOverlayTouch: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  pickerCard: {
+    width: '100%',
+    maxWidth: 260,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 12,
+  },
+  pickerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    marginBottom: 2,
+  },
+  pickerRowActive: {
+    backgroundColor: C.blueBg,
+  },
+  pickerEmoji: { fontSize: 20 },
+  pickerLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+    color: C.charcoal,
+  },
+  pickerCount: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.midGray,
+  },
+  pickerCheck: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: C.blue,
+  },
+
+  // ── Coming Soon popup ──
+  csOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 40,
+  },
+  csBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(15,23,42,0.55)',
+  },
+  csCard: {
+    width: '100%',
+    maxWidth: 300,
+    backgroundColor: '#fff',
+    borderRadius: 24,
+    paddingVertical: 28,
+    paddingHorizontal: 22,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.2,
+    shadowRadius: 30,
+    elevation: 16,
+  },
+  csTitle: { fontSize: 20, fontWeight: '800', color: C.charcoal },
+  csMessage: {
+    fontSize: 13,
+    color: C.midGray,
+    textAlign: 'center',
+    lineHeight: 19,
+    marginTop: 8,
+    marginBottom: 20,
+  },
+  csButtonWrap: { width: '100%' },
+  csButton: { borderRadius: 14, paddingVertical: 13, alignItems: 'center' },
+  csButtonText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+
+  // ── React / Comment actions ──
   actionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
-    marginTop: 10,
+    gap: 8,
+    marginTop: 12,
   },
   actionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingVertical: 4,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    backgroundColor: C.offWhite,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
   },
-  actionLabel: { fontSize: 13, fontWeight: '600', color: C.softGray },
-  actionLabelLiked: { color: '#D96060' },
+  actionBtnActive: {
+    backgroundColor: C.blueBg,
+    borderColor: '#E0E7FF',
+  },
+  actionLabel: { fontSize: 13, fontWeight: '600', color: C.midGray },
   actionLabelActive: { color: C.blue },
+  reactBtnEmoji: { fontSize: 15 },
 
   // ── Comments ──
   postDivider: {

@@ -205,14 +205,16 @@ const api = {
     else if (Array.isArray(data.results)) list = data.results;
     else if (Array.isArray(data.data)) list = data.data;
     else list = [];
-    return list.map((lt: any) => {
-      let value = lt.category ?? lt.code ?? lt.name ?? lt.value ?? String(lt.id ?? '');
-      if (value.endsWith('_leave')) value = value.slice(0, -6);
-      return {
-        label: lt.name ?? lt.leave_type ?? lt.label ?? lt.code ?? '',
-        value,
-      };
-    });
+    // POST /attendance/leave-requests/ validates leave_type against choices
+    // WITHOUT the "_leave" suffix ("casual", "sick", ... — see git 2a29192).
+    // `category` is "casual_leave" → strip to get the valid choice value.
+    const choiceValue = (v: string) => (v.endsWith('_leave') ? v.slice(0, -6) : v);
+    return list
+      .filter((lt: any) => typeof lt?.category === 'string' && lt.category.length > 0)
+      .map((lt: any) => ({
+        label: lt.name ?? lt.category_display ?? lt.category,
+        value: choiceValue(lt.category),
+      }));
   },
 
   fetchRequests: async () => {
@@ -426,11 +428,11 @@ const FormField = ({
 
 // ── Leave Type Picker Modal ───────────────────────────────────
 const LeaveTypePicker = ({
-  visible, selected, onSelect, onClose, types,
+  visible, selectedIndex, onSelect, onClose, types,
 }: {
   visible: boolean;
-  selected: string;
-  onSelect: (v: string) => void;
+  selectedIndex: number;
+  onSelect: (i: number) => void;
   onClose: () => void;
   types: { label: string; value: string }[];
 }) => (
@@ -439,17 +441,17 @@ const LeaveTypePicker = ({
       <View style={styles.pickerSheet}>
         <View style={styles.pickerHandle} />
         <Text style={styles.pickerTitle}>Select Leave Type</Text>
-        {types.map(lt => (
+        {types.map((lt, i) => (
           <TouchableOpacity
-            key={lt.value}
+            key={`${lt.value}-${i}`}
             style={styles.pickerRow}
-            onPress={() => { onSelect(lt.value); onClose(); }}
+            onPress={() => { onSelect(i); onClose(); }}
             activeOpacity={0.7}
           >
-            <Text style={[styles.pickerRowText, selected === lt.value && { color: C.blue, fontWeight: '700' }]}>
+            <Text style={[styles.pickerRowText, selectedIndex === i && { color: C.blue, fontWeight: '700' }]}>
               {lt.label}
             </Text>
-            {selected === lt.value && <CheckIcon color={C.blue} />}
+            {selectedIndex === i && <CheckIcon color={C.blue} />}
           </TouchableOpacity>
         ))}
       </View>
@@ -841,7 +843,9 @@ const TimePickerField = ({ value, onChange }: { value: string; onChange: (time: 
 
 // ── Leave Request Form ────────────────────────────────────────
 const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
-  const [leaveType, setLeaveType]   = useState('');
+  // Selection tracked by index: multiple rows can share the same value
+  // (e.g. LOP and Sick are both "casual_leave"), so value is not a unique identity.
+  const [selectedTypeIdx, setSelectedTypeIdx] = useState(0);
   const [fromDate, setFromDate]     = useState<Date | null>(null);
   const [toDate, setToDate]         = useState<Date | null>(null);
   const [isHalfDay, setIsHalfDay]   = useState(false);
@@ -858,7 +862,7 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
       try {
         const types = await api.fetchLeaveTypes();
         setLeaveTypes(types);
-        if (types.length > 0) setLeaveType(types[0].value);
+        setSelectedTypeIdx(0);
       } catch (e: any) {
         console.log('Failed to fetch leave types:', e.message);
       } finally {
@@ -874,7 +878,7 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
     setLoading(true);
     try {
       await api.submitLeave({
-        leave_type: leaveType,
+        leave_type: leaveTypes[selectedTypeIdx]?.value ?? '',
         start_date: formatDate(fromDate),
         end_date:   formatDate(toDate),
         reason:     reason.trim(),
@@ -912,8 +916,8 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
     <View>
       <LeaveTypePicker
         visible={pickerOpen}
-        selected={leaveType}
-        onSelect={setLeaveType}
+        selectedIndex={selectedTypeIdx}
+        onSelect={setSelectedTypeIdx}
         onClose={() => setPickerOpen(false)}
         types={leaveTypes}
       />
@@ -925,7 +929,7 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
           activeOpacity={0.8}
         >
           <Text style={styles.selectBoxText}>
-            {loadingTypes ? 'Loading...' : leaveTypes.find(lt => lt.value === leaveType)?.label ?? leaveType}
+            {loadingTypes ? 'Loading...' : leaveTypes[selectedTypeIdx]?.label ?? 'Select'}
           </Text>
           <ChevronDown color={C.midGray} />
         </TouchableOpacity>

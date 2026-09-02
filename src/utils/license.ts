@@ -137,6 +137,21 @@ export const License = {
         return { success: false, message: 'Invalid license key' };
       }
 
+      if (userName && userName.trim()) {
+        const registeredNames: string[] = (match.registered_devices ?? [])
+          .map((d: any) => d?.user_name)
+          .filter((n: any): n is string => typeof n === 'string');
+        const alreadyRegistered = registeredNames.some(
+          (n) => n.trim().toLowerCase() === userName.trim().toLowerCase()
+        );
+        if (alreadyRegistered) {
+          return {
+            success: false,
+            message: 'You are already activated this license once, if you need again please contact HR.',
+          };
+        }
+      }
+
       const res = await fetch(REGISTER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
