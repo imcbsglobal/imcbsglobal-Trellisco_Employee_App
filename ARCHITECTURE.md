@@ -132,7 +132,7 @@ Most HRMS list endpoints accept multiple envelopes. Screens defensively unwrap w
 Array.isArray(data) ? data : (data.results ?? data.attendance ?? data.data ?? [])
 ```
 
-`filterOwnRecords()` (`src/utils/attendance.ts`) keeps only the logged-in user's records when the API returns all employees' records.
+`filterOwnRecords()` (`src/utils/attendance.ts`) keeps only the logged-in user's records when the API returns all employees' records. Screens resolve the authoritative username from `GET /profile/` (via `fetchOwnUsername()`) once per load and pass it in; the login response's `username` is unreliable for admin roles. When no identity can be determined, the filter returns `[]` rather than leaking other employees' rows.
 
 ### Known quirks (documented behavior, not a roadmap)
 

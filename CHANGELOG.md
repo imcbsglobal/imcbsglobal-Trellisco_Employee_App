@@ -4,6 +4,37 @@ All notable changes to **TrellisCo (TaskHRMSPro)**.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versions are semver; app version is maintained in `package.json` / `app.json`.
 
+## [4.6.0] — 2026-10
+
+### Changed
+- Bumped app version to 4.6.0 with increased build numbers (Android versionCode 18, iOS buildNumber 18).
+- Scoped attendance and request list endpoints to the logged-in user's `username` so admin accounts no longer see other employees' records in the calendar or Home "My Requests" counts.
+- Calendar now maps `status: "leave"` to violet and leaves days with no matching user record unmarked (no first-record fallback).
+
+## [4.5.0] — 2026-10
+
+### Changed
+- Bumped app version to 4.5.0 with increased build numbers (Android versionCode 17, iOS buildNumber 17).
+
+## [4.4.0] — 2026-10
+
+### Changed
+- Client ID is no longer forced to uppercase on the login screen. Typed and QR-scanned values are now sent to the API exactly as entered (matching the behavior of client IDs coming from activated licenses); the demo-login branch still compares case-insensitively.
+- Bumped app version to 4.4.0 with increased build numbers (Android versionCode 16, iOS buildNumber 16).
+
+## [4.3.0] — 2026-09
+
+### Changed
+- Bumped app version to 4.3.0 with increased build numbers (Android versionCode 15, iOS buildNumber 15).
+
+## [4.2.0] — 2026-09
+
+### Fixed
+- Date picker calendar in the request forms now renders correctly on all devices: day cells use exact integer sizing (guaranteed 7 columns without sub-pixel wrapping) and the day-selection circle scales with the cell instead of a fixed 36px, fixing misalignment on small screens and large tablets. The calendar card is capped at 420px width and centered on tablets, and now responds to window size changes (rotation / multi-window).
+
+### Changed
+- Bumped app version to 4.2.0 with increased build numbers (Android versionCode 14, iOS buildNumber 14).
+
 ## [4.0.0] — 2026-08
 
 ### Fixed

@@ -9,8 +9,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth } from '../utils/auth';
 import { License, LicenseEntry } from '../utils/license';
+import QRScannerModal, { QRScanResult } from '../components/QRScannerModal';
+import { playReactionSound } from '../utils/sounds';
 
 const STORAGE_KEY_CLIENT_ID = '@hrms_client_id';
+
+interface LoginCredentials {
+  username: string;
+  password: string;
+  clientId: string;
+}
 
 // ── Colors — same tokens as homescreen ───────────────────────
 const C = {
@@ -73,6 +81,15 @@ const EditIcon = () => (
   </Svg>
 );
 
+const QrIcon = () => (
+  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="3" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Rect x="14" y="3" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Rect x="3" y="14" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Path d="M14 14h3M17 14v3M14 21h3.5M21 14v3M17.5 21h3.5M14 17.5h3" stroke={C.blue} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
 // ── Screen ────────────────────────────────────────────────────
 const LoginScreen = ({ navigation }: { navigation?: any }) => {
   const [username, setUsername]         = useState('');
@@ -85,6 +102,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
   const [showChangeClientId, setShowChangeClientId] = useState(false);
   const [licenses, setLicenses]                     = useState<LicenseEntry[]>([]);
   const [showLicensePicker, setShowLicensePicker]   = useState(false);
+  const [showScanner, setShowScanner]               = useState(false);
 
   const focusedField = useRef<'clientId' | 'username' | 'password' | null>(null);
   const [, forceUpdate] = useReducer(x => x + 1, 0);
@@ -119,17 +137,21 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
     ? clientId.trim()
     : (savedClientId ?? clientId.trim());
 
-  const handleLogin = async () => {
-    if (!username || !password || !resolvedClientId) return;
+  const submitLogin = async ({
+    username: loginUsername,
+    password: loginPassword,
+    clientId: loginClientId,
+  }: LoginCredentials) => {
+    if (loading || !loginUsername || !loginPassword || !loginClientId) return;
     Animated.sequence([
       Animated.timing(scaleBtn, { toValue: 0.97, duration: 80, useNativeDriver: true }),
       Animated.timing(scaleBtn, { toValue: 1,    duration: 80, useNativeDriver: true }),
     ]).start();
 
     if (
-      username === 'demo@trellisco.app' &&
-      password === 'demo@2026' &&
-      resolvedClientId.toUpperCase() === License.getDemoClientId()
+      loginUsername === 'demo@trellisco.app' &&
+      loginPassword === 'demo@2026' &&
+      loginClientId.toUpperCase() === License.getDemoClientId()
     ) {
       setLoading(true);
       await new Promise(r => setTimeout(r, 600));
@@ -145,7 +167,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
       const response = await fetch('https://trellisco.in/api/login/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password, client_id: resolvedClientId }),
+        body: JSON.stringify({ username: loginUsername, password: loginPassword, client_id: loginClientId }),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -153,8 +175,8 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
         return;
       }
       try {
-        await AsyncStorage.setItem(STORAGE_KEY_CLIENT_ID, resolvedClientId);
-        setSavedClientId(resolvedClientId);
+        await AsyncStorage.setItem(STORAGE_KEY_CLIENT_ID, loginClientId);
+        setSavedClientId(loginClientId);
         setShowChangeClientId(false);
       } catch {}
       const token = data?.access;
@@ -172,11 +194,35 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
     }
   };
 
+  const handleLogin = () => {
+    submitLogin({ username, password, clientId: resolvedClientId });
+  };
+
   const needsClientId = !savedClientId || showChangeClientId;
   const canLogin = username.length > 0 && password.length > 0 && resolvedClientId.length > 0;
   const isClientFocused = focusedField.current === 'clientId';
   const isUserFocused   = focusedField.current === 'username';
   const isPassFocused   = focusedField.current === 'password';
+
+  const handleScanned = (result: QRScanResult) => {
+    if (!result.username || !result.password) return;
+
+    const scannedClientId = result.clientId?.trim() || resolvedClientId;
+    setUsername(result.username);
+    setPassword(result.password);
+    if (scannedClientId) {
+      setClientId(scannedClientId);
+      setSavedClientId(scannedClientId);
+      setShowChangeClientId(false);
+    }
+    setShowScanner(false);
+    playReactionSound();
+    submitLogin({
+      username: result.username,
+      password: result.password,
+      clientId: scannedClientId,
+    });
+  };
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -258,10 +304,10 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
                     placeholder="e.g. TRELLIS-0001"
                     placeholderTextColor={C.softGray}
                     value={clientId}
-                    onChangeText={t => setClientId(t.toUpperCase())}
+                    onChangeText={setClientId}
                     onFocus={() => { focusedField.current = 'clientId'; forceUpdate(); }}
                     onBlur={() => { focusedField.current = null; forceUpdate(); }}
-                    autoCapitalize="characters"
+                    autoCapitalize="none"
                     autoCorrect={false}
                     returnKeyType="next"
                     onSubmitEditing={() => usernameRef.current?.focus()}
@@ -353,20 +399,25 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
               </View>
             ) : null}
 
-            {/* Sign In Button */}
-            <Animated.View style={{ transform: [{ scale: scaleBtn }] }}>
-              <TouchableOpacity
-                style={[styles.signInBtn, !canLogin && styles.signInBtnDisabled]}
-                onPress={handleLogin}
-                activeOpacity={0.88}
-                disabled={loading || !canLogin}
-              >
-                {loading
-                  ? <ActivityIndicator color={C.white} size="small" />
-                  : <Text style={styles.signInText}>Sign In</Text>
-                }
+            {/* Sign In Button + QR scan */}
+            <View style={styles.signInRow}>
+              <Animated.View style={[{ transform: [{ scale: scaleBtn }] }, styles.signInFlex]}>
+                <TouchableOpacity
+                  style={[styles.signInBtn, !canLogin && styles.signInBtnDisabled]}
+                  onPress={handleLogin}
+                  activeOpacity={0.88}
+                  disabled={loading || !canLogin}
+                >
+                  {loading
+                    ? <ActivityIndicator color={C.white} size="small" />
+                    : <Text style={styles.signInText}>Sign In</Text>
+                  }
+                </TouchableOpacity>
+              </Animated.View>
+              <TouchableOpacity style={styles.qrBtn} onPress={() => setShowScanner(true)} activeOpacity={0.85}>
+                <QrIcon />
               </TouchableOpacity>
-            </Animated.View>
+            </View>
 
           </Animated.View>
 
@@ -385,8 +436,16 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
             <Text style={styles.footerText}>
               © 2026 TrellisCo. All rights reserved.
             </Text>
+            <Text style={styles.footerText}>v4.6.0</Text>
           </View>
         </View>
+
+        {/* ── QR Scanner ── */}
+        <QRScannerModal
+          visible={showScanner}
+          onClose={() => setShowScanner(false)}
+          onScanned={handleScanned}
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -578,18 +637,34 @@ const styles = StyleSheet.create({
     color: C.red, fontSize: 12, fontWeight: '500', lineHeight: 17,
   },
 
-  // ── Sign In Button ──
+  // ── Sign In Button + QR ──
+  signInRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+    marginTop: 4,
+  },
+  signInFlex: { flex: 1 },
   signInBtn: {
     backgroundColor: C.blue,
     borderRadius: 10,
     height: 50,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 4,
   },
   signInBtnDisabled: { backgroundColor: '#BFDBFE' },
   signInText: {
     fontSize: 15, fontWeight: '700', color: C.white, letterSpacing: 0.2,
+  },
+  qrBtn: {
+    width: 50,
+    height: 50,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: C.blue,
+    backgroundColor: C.white,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // ── License Buttons ──

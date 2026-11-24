@@ -31,12 +31,16 @@ import LoopScreen from './loopscreen';
 import OnboardingTour from './onboardingTour';
 import IndependenceDayModal from '../components/IndependenceDayModal';
 import OnamExperience from '../components/OnamExperience';
+import TrellisConSheet from '../components/TrellisConSheet';
 import { Auth, fetchWithAuth } from '../utils/auth';
-import { filterOwnRecords } from '../utils/attendance';
+import { filterOwnRecords, fetchAttendanceForDate, fetchMonthlyAttendanceMap } from '../utils/attendance';
+import { fetchAllRequests, countByStatus, RequestCounts } from '../utils/requestStats';
+import { REQUEST_STATS } from '../components/RequestStatsRow';
 import { License } from '../utils/license';
 import { shouldShowIndependenceDayPopup } from '../utils/independenceDay';
 import { shouldShowOnamExperience } from '../utils/onam';
 import { fetchSettings, AttendanceSettings } from '../utils/settings';
+import { shouldShowTrellisConAnnouncement } from '../utils/updateChecker';
 import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
@@ -84,17 +88,73 @@ type TodayAttendance = {
   hasCheckedOut: boolean;
 };
 
-const fetchAttendanceByDate = async (year: number, month: number, day: number): Promise<TodayAttendance | null> => {
+type TodayShiftAssignment = {
+  id: number;
+  shift_name?: string;
+  start_date?: string;
+  end_date?: string;
+  is_active?: boolean;
+  is_expired?: boolean;
+  employee_details?: {
+    email?: string;
+  };
+  shift_details?: {
+    name?: string;
+    start_time?: string;
+    end_time?: string;
+    color?: string;
+  };
+};
+
+const formatShiftTime = (value?: string): string | null => {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return null;
+  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString('en-IN', {
+    hour: '2-digit', minute: '2-digit', hour12: true,
+  });
+};
+
+const shiftAccentColor = (value?: string): string =>
+  typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim()) ? value.trim() : '#5D6ECC';
+
+const shiftTint = (hex: string, opacity: number): string =>
+  `${hex}${Math.round(Math.max(0, Math.min(1, opacity)) * 255).toString(16).padStart(2, '0')}`;
+
+const normaliseEmail = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  return email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+};
+
+const fetchTodayShiftAssignments = async (employeeEmail: string | null): Promise<TodayShiftAssignment[]> => {
+  if (!employeeEmail) return [];
   try {
-    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
-    if (!res || !res.ok) return null;
-    const data = await res.json();
-    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
-    const rec = list.find((item: any) => {
-      if (!item.date) return false;
-      const d = new Date(item.date);
-      return d.getDate() === day && d.getMonth() === month && d.getFullYear() === year;
-    });
+    const res = await fetchWithAuth(`${BASE_URL}/shift/assignments/today/`);
+    if (!res || !res.ok) return [];
+    const data = await res.json().catch(() => null);
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.results) ? data.results
+      : Array.isArray(data?.data) ? data.data
+      : [];
+    return list.filter((assignment: unknown): assignment is TodayShiftAssignment =>
+      !!assignment && typeof assignment === 'object' &&
+      (assignment as TodayShiftAssignment).is_active !== false &&
+      (assignment as TodayShiftAssignment).is_expired !== true &&
+      normaliseEmail((assignment as TodayShiftAssignment).employee_details?.email) === employeeEmail
+    );
+  } catch {
+    return [];
+  }
+};
+
+const fetchAttendanceByDate = async (year: number, month: number, day: number, ownUsername: string | null): Promise<TodayAttendance | null> => {
+  try {
+    const rec = await fetchAttendanceForDate(year, month, day, ownUsername);
     if (!rec) return null;
     const hasOut = rec.has_checked_out === true || !!rec.check_out_time_formatted || !!rec.check_out_formatted || !!rec.check_out_time || !!rec.check_out;
     return {
@@ -106,7 +166,7 @@ const fetchAttendanceByDate = async (year: number, month: number, day: number): 
   } catch { return null; }
 };
 
-const fetchTodayAttendance = async (): Promise<TodayAttendance | null> => {
+const fetchTodayAttendance = async (ownUsername: string | null): Promise<TodayAttendance | null> => {
   try {
     const res = await fetchWithAuth(`${BASE_URL}/attendance/today/`, { method: 'GET' });
     if (!res) return null;
@@ -116,7 +176,7 @@ const fetchTodayAttendance = async (): Promise<TodayAttendance | null> => {
       ? data : (data.attendance ?? (Array.isArray(data) ? data[0] : data));
     if (rec && (Array.isArray(data) || Array.isArray(data.attendance))) {
       const list: any[] = Array.isArray(data) ? data : data.attendance;
-      rec = filterOwnRecords(list)[0] ?? null;
+      rec = filterOwnRecords(list, ownUsername)[0] ?? null;
     }
     if (!rec) return null;
     const hasCheckedIn: boolean  = rec.has_checked_in  === true;
@@ -131,7 +191,7 @@ const fetchTodayAttendance = async (): Promise<TodayAttendance | null> => {
   } catch { return null; }
 };
 
-const fetchBreakStatus = async (): Promise<boolean> => {
+const fetchBreakStatus = async (ownUsername: string | null): Promise<boolean> => {
   try {
     const res = await fetchWithAuth(`${BASE_URL}/attendance/breaks/status/`, {
       method: 'GET',
@@ -144,7 +204,7 @@ const fetchBreakStatus = async (): Promise<boolean> => {
       const data2 = await res2.json().catch(() => null);
       if (!data2) return false;
       const list: any[] = Array.isArray(data2) ? data2 : (Array.isArray(data2.attendance) ? data2.attendance : []);
-      const rec = list.length ? (filterOwnRecords(list)[0] ?? null) : (data2.attendance ?? data2);
+      const rec = list.length ? (filterOwnRecords(list, ownUsername)[0] ?? null) : (data2.attendance ?? data2);
       return rec?.on_break === true || rec?.is_on_break === true || false;
     }
     const data = await res.json().catch(() => null);
@@ -154,7 +214,7 @@ const fetchBreakStatus = async (): Promise<boolean> => {
   } catch { return false; }
 };
 
-const fetchBreaksToday = async (): Promise<BreakRecord[]> => {
+const fetchBreaksToday = async (ownUsername: string | null): Promise<BreakRecord[]> => {
   try {
     const res = await fetchWithAuth(`${BASE_URL}/attendance/breaks/today/`, { method: 'GET' });
     if (!res || !res.ok) return [];
@@ -163,51 +223,8 @@ const fetchBreaksToday = async (): Promise<BreakRecord[]> => {
     if (Array.isArray(data)) list = data;
     else if (Array.isArray(data.results)) list = data.results;
     else if (Array.isArray(data.breaks)) list = data.breaks;
-    return filterOwnRecords(list);
+    return filterOwnRecords(list, ownUsername);
   } catch { return []; }
-};
-
-type RequestCounts = { total: number; approved: number; deny: number; pending: number };
-
-const fetchRequestStats = async (): Promise<RequestCounts> => {
-  try {
-    const [leaveRes, lateRes, earlyRes] = await Promise.all([
-      fetchWithAuth(`${BASE_URL}/attendance/leave-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/late-arrival-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/early-departure-requests/`),
-    ]);
-    const toArr = async (r: Response | null): Promise<any[]> => {
-      if (!r || !r.ok) return [];
-      const d = await r.json().catch(() => []);
-      if (Array.isArray(d)) return d;
-      if (Array.isArray(d.results)) return d.results;
-      if (Array.isArray(d.data)) return d.data;
-      if (Array.isArray(d.attendance)) return d.attendance;
-      return [];
-    };
-    const cap = (s: string) => s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : 'Pending';
-    const extractStatus = (item: any, type: string): string => {
-      if (type === 'Late') return cap(item.late_request_status ?? item.status ?? 'Pending');
-      if (type === 'Early') return cap(item.early_departure_status ?? item.status ?? 'Pending');
-      return cap(item.status ?? 'Pending');
-    };
-    const [leaves, lates, earlies] = await Promise.all([
-      toArr(leaveRes).then(filterOwnRecords),
-      toArr(lateRes).then(filterOwnRecords),
-      toArr(earlyRes).then(filterOwnRecords),
-    ]);
-    const all = [
-      ...leaves.map((i: any) => extractStatus(i, 'Leave')),
-      ...lates.map((i: any) => extractStatus(i, 'Late')),
-      ...earlies.map((i: any) => extractStatus(i, 'Early')),
-    ];
-    return {
-      total: all.length,
-      approved: all.filter(s => s === 'Approved').length,
-      deny: all.filter(s => s === 'Rejected').length,
-      pending: all.filter(s => s === 'Pending').length,
-    };
-  } catch { return { total: 0, approved: 0, deny: 0, pending: 0 }; }
 };
 
 type MonthAttendanceStats = {
@@ -219,31 +236,22 @@ type MonthAttendanceStats = {
   weekdays: number;
 };
 
-const fetchMonthAttendance = async (year: number, month: number): Promise<MonthAttendanceStats> => {
+const fetchMonthAttendance = async (year: number, month: number, ownUsername: string | null): Promise<MonthAttendanceStats> => {
   try {
-    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`, { method: 'GET' });
-    if (!res || !res.ok) return { present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 };
-    const data = await res.json();
-    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
-    let present = 0, half = 0, leave = 0, absent = 0;
+    const map = await fetchMonthlyAttendanceMap(year, month, ownUsername);
+    let present = 0, half = 0, leave = 0;
+    for (const status of Object.values(map)) {
+      if (status === 'present' || status === 'late') present++;
+      else if (status === 'half') half++;
+      else if (status === 'on_leave' || status === 'absent' || status === 'unpaid_leave') leave++;
+    }
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     let weekdays = 0;
     for (let d = 1; d <= daysInMonth; d++) {
       const dow = new Date(year, month, d).getDay();
       if (dow !== 0 && dow !== 6) weekdays++;
     }
-    for (const rec of list) {
-      if (!rec.date) continue;
-      const d = new Date(rec.date);
-      if (d.getMonth() !== month || d.getFullYear() !== year) continue;
-      const status = rec.status ?? '';
-      if (status === 'present' || rec.is_present === true) present++;
-      else if (status === 'half_day' || rec.is_half_day === true) half++;
-      else if (status === 'on_leave' || rec.is_on_leave === true) leave++;
-      else if (status === 'absent' || rec.is_absent === true) absent++;
-      else if (status === 'late') present++;
-    }
-    return { present, half, leave, absent, totalDays: list.length, weekdays };
+    return { present, half, leave, absent: 0, totalDays: Object.keys(map).length, weekdays };
   } catch { return { present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 }; }
 };
 
@@ -628,6 +636,10 @@ const FetchingGif = () => {
   );
 };
 
+// Tinted backgrounds for the "My Requests" cards, in REQUEST_STATS order:
+// total, approved, pending, rejected.
+const REQUEST_CARD_BG = ['#f5f6ff', '#f0f9f4', '#fff8f0', '#fff1f1'];
+
 // ── Home Screen ──────────────────────────────────────────────
 const HomeScreen = () => {
   const navigation = useNavigation<any>();
@@ -652,8 +664,9 @@ const HomeScreen = () => {
   const [requestInitialTab, setRequestInitialTab] = useState<'leave' | 'late' | 'early' | 'all'>('all');
   const [calVisible, setCalVisible] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date().getDate());
-  const [requestCounts, setRequestCounts] = useState<RequestCounts>({ total: 0, approved: 0, deny: 0, pending: 0 });
+  const [requestCounts, setRequestCounts] = useState<RequestCounts>({ total: 0, approved: 0, rejected: 0, pending: 0 });
   const [monthStats, setMonthStats] = useState<MonthAttendanceStats>({ present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 });
+  const [todayShiftAssignments, setTodayShiftAssignments] = useState<TodayShiftAssignment[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [upcomingHolidays, setUpcomingHolidays] = useState<Holiday[]>([]);
   const [allHolidays, setAllHolidays] = useState<Holiday[]>([]);
@@ -664,6 +677,8 @@ const HomeScreen = () => {
   const [customPickedDate, setCustomPickedDate] = useState(new Date());
   const [bannerIndex, setBannerIndex] = useState(0);
   const [showTour, setShowTour] = useState(false);
+  const [trellisConActive, setTrellisConActive] = useState(false);
+  const [showTrellisConSheet, setShowTrellisConSheet] = useState(false);
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [showHolidayPopup, setShowHolidayPopup] = useState(false);
   const [settings, setSettings] = useState<AttendanceSettings | null>(null);
@@ -672,6 +687,8 @@ const HomeScreen = () => {
   const bannerRef = useRef<FlatList>(null);
   const bannerIndexRef = useRef(0);
   const holidayListRef = useRef<Holiday[]>([]);
+  const ownUsernameRef = useRef<string | null>(null);
+  const ownEmailRef = useRef<string | null>(null);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(15)).current;
@@ -696,9 +713,17 @@ const HomeScreen = () => {
 
   const fetchProfileImage = useCallback(async () => {
     try {
+      const loginUsername = Auth.getUser()?.username;
+      if (loginUsername && String(loginUsername).trim()) {
+        ownUsernameRef.current = String(loginUsername).trim();
+      }
       const res = await fetchWithAuth(`${BASE_URL}/profile/`);
-      if (!res || !res.ok) return;
+      if (!res || !res.ok) {
+        ownEmailRef.current = null;
+        return;
+      }
       const json = await res.json().catch(() => null);
+      ownEmailRef.current = normaliseEmail(json?.email);
       const raw: string | null = json?.employee_profile_image ?? json?.profile_image ?? null;
       if (!raw || typeof raw !== 'string') { setProfileImage(null); return; }
       setProfileImage(
@@ -706,13 +731,16 @@ const HomeScreen = () => {
           ? raw
           : `https://trellisco.in${raw.startsWith('/') ? '' : '/'}${raw}`
       );
-    } catch {}
+    } catch {
+      ownEmailRef.current = null;
+    }
   }, []);
 
   const refreshData = useCallback(async () => {
-    fetchProfileImage();
+    await fetchProfileImage();
+    const own = ownUsernameRef.current;
     const todayKey = new Date().toISOString().slice(0, 10);
-    const apiData = await fetchTodayAttendance();
+    const apiData = await fetchTodayAttendance(own);
     if (apiData !== null) {
       const { inTime, outTime, hasCheckedIn, hasCheckedOut } = apiData;
       setPunchInTime(inTime); setPunchOutTime(outTime);
@@ -729,24 +757,24 @@ const HomeScreen = () => {
       } catch {}
     }
 
-    const [breakStatus, breaks, reqStats, monthAtt, holidaysResult, announcements] = await Promise.all([
-      fetchBreakStatus(),
-      fetchBreaksToday(),
-      fetchRequestStats(),
-      fetchMonthAttendance(currentYear, currentMonth),
+    const [breakStatus, breaks, monthAtt, holidaysResult, announcements, shifts] = await Promise.all([
+      fetchBreakStatus(own),
+      fetchBreaksToday(own),
+      fetchMonthAttendance(currentYear, currentMonth, own),
       fetchUpcomingHolidays(),
       fetchAnnouncements(),
+      fetchTodayShiftAssignments(ownEmailRef.current),
     ]);
 
     setOnBreak(breakStatus || breaks.some(b => !b.break_end));
     setBreaksToday(breaks);
-    setRequestCounts(reqStats);
+    fetchAllRequests().then(countByStatus).then(setRequestCounts).catch(() => {});
     setMonthStats(monthAtt);
+    setTodayShiftAssignments(shifts);
     setUpcomingHolidays(holidaysResult.upcoming);
     setAllHolidays(holidaysResult.all);
     holidayListRef.current = holidaysResult.all;
     setAnnouncements(announcements);
-    bannerSlideCountRef.current = 1 + announcements.length;
 
     // Check for Independence Day announcement and show modal once per session
     const isIndDay = shouldShowIndependenceDayPopup(announcements);
@@ -784,6 +812,8 @@ const HomeScreen = () => {
       }
     });
 
+    shouldShowTrellisConAnnouncement().then(setTrellisConActive);
+
     const deviceId = License.getDeviceId();
     if (deviceId) {
       PushNotifications.register(deviceId);
@@ -801,11 +831,15 @@ const HomeScreen = () => {
   }, [refreshData]);
 
   useEffect(() => {
+    bannerSlideCountRef.current = 1 + announcements.length + (trellisConActive ? 1 : 0);
+  }, [announcements, trellisConActive]);
+
+  useEffect(() => {
     const isToday = selectedDate === new Date().getDate() &&
       currentMonth === new Date().getMonth() &&
       currentYear === new Date().getFullYear();
     if (isToday) {
-      fetchTodayAttendance().then((data) => {
+      fetchTodayAttendance(ownUsernameRef.current).then((data) => {
         if (data) {
           setPunchInTime(data.inTime);
           setPunchOutTime(data.outTime);
@@ -813,7 +847,7 @@ const HomeScreen = () => {
         }
       });
     } else {
-      fetchAttendanceByDate(currentYear, currentMonth, selectedDate).then((data) => {
+      fetchAttendanceByDate(currentYear, currentMonth, selectedDate, ownUsernameRef.current).then((data) => {
         if (data) {
           setPunchInTime(data.inTime);
           setPunchOutTime(data.outTime);
@@ -830,7 +864,7 @@ const HomeScreen = () => {
   useEffect(() => {
     if (breakSheetVisible) {
       setBreaksLoading(true);
-      fetchBreaksToday().then(data => {
+      fetchBreaksToday(ownUsernameRef.current).then(data => {
         setBreaksToday(data);
         setBreaksLoading(false);
         setOnBreak(data.some(b => !b.break_end));
@@ -916,7 +950,7 @@ const HomeScreen = () => {
       console.log(`[doPunch] response body:`, bodyText);
       const data = JSON.parse(bodyText);
       if (!res.ok) {
-        const todayData = await fetchTodayAttendance();
+        const todayData = await fetchTodayAttendance(ownUsernameRef.current);
         if (todayData) {
           const { inTime, outTime, hasCheckedIn, hasCheckedOut } = todayData;
           setPunchInTime(inTime); setPunchOutTime(outTime);
@@ -1241,10 +1275,17 @@ const HomeScreen = () => {
             <FlatList
               ref={bannerRef}
               data={(() => {
-                const slides: { greeting: string; subtext: string }[] = [
+                const slides: { greeting: string; subtext: string; isTrellisCon?: boolean }[] = [
                   { greeting: `Hello ${user.name.split(' ')[0]}`, subtext: getMotivation() },
                 ];
                 announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content }));
+                if (trellisConActive) {
+                  slides.push({
+                    greeting: 'Happening TrellisCon 2026',
+                    subtext: 'An event of vision',
+                    isTrellisCon: true,
+                  });
+                }
                 return slides;
               })()}
               keyExtractor={(_, i) => String(i)}
@@ -1257,7 +1298,26 @@ const HomeScreen = () => {
                 setBannerIndex(idx);
               }}
               renderItem={({ item }) =>
-                isIndependenceDay ? (
+                item.isTrellisCon ? (
+                  <LinearGradient
+                    colors={['#124cfd', '#DFE9FF']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.heroTrellisConBanner}
+                  >
+                    <View style={styles.heroTrellisConContent}>
+                      <Text style={styles.heroGreetingLight}>{item.greeting}</Text>
+                      <Text style={styles.heroSubtextLight} numberOfLines={2}>{item.subtext}</Text>
+                      <TouchableOpacity style={styles.heroKnowMoreBtn} onPress={() => setShowTrellisConSheet(true)} activeOpacity={0.8}>
+                        <Text style={styles.heroKnowMoreText}>Tap to know more</Text>
+                        <Svg width={12} height={12} viewBox="0 0 24 24" fill="none">
+                          <Path d="M9 6l6 6-6 6" stroke="#312E81" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                        </Svg>
+                      </TouchableOpacity>
+                    </View>
+                    <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
+                  </LinearGradient>
+                ) : isIndependenceDay ? (
                   <LinearGradient
                     colors={['#FF9933', '#FFFFFF', '#138808']}
                     start={{ x: 0, y: 0 }}
@@ -1283,7 +1343,7 @@ const HomeScreen = () => {
             />
             <View style={styles.bannerDots}>
               {(() => {
-                const count = announcements.length > 0 ? 1 + announcements.length : 1;
+                const count = (announcements.length > 0 ? 1 + announcements.length : 1) + (trellisConActive ? 1 : 0);
                 return Array.from({ length: count }, (_, i) => (
                   <View key={i} style={[styles.bannerDot, i === bannerIndex && styles.bannerDotActive]} />
                 ));
@@ -1353,6 +1413,35 @@ const HomeScreen = () => {
             </TouchableOpacity>
           </View>
           )}
+
+          {todayShiftAssignments.map((assignment, index) => {
+            const accent = shiftAccentColor(assignment.shift_details?.color);
+            const shiftName = assignment.shift_name || assignment.shift_details?.name || 'Assigned Shift';
+            const startTime = formatShiftTime(assignment.shift_details?.start_time);
+            const endTime = formatShiftTime(assignment.shift_details?.end_time);
+            const timeRange = startTime && endTime
+              ? `${startTime} – ${endTime}`
+              : startTime || endTime || 'Time not available';
+            return (
+              <View key={assignment.id ?? `${shiftName}-${index}`} style={styles.shiftCard}>
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={['transparent', shiftTint(accent, 0.08), shiftTint(accent, 0.22)]}
+                  start={{ x: 0, y: 0.5 }}
+                  end={{ x: 1, y: 0.5 }}
+                  style={styles.shiftCardGradient}
+                />
+                <View style={styles.shiftCardContent}>
+                  <Text style={styles.shiftCardLabel}>TODAY'S SHIFT</Text>
+                  <View style={styles.shiftCardDetails}>
+                    <View style={[styles.shiftCardDot, { backgroundColor: accent }]} />
+                    <Text style={styles.shiftCardName} numberOfLines={1}>{shiftName}</Text>
+                    <Text style={styles.shiftCardTime}>{timeRange}</Text>
+                  </View>
+                </View>
+              </View>
+            );
+          })}
 
           {/* ── My Attendance ── */}
           <View style={styles.attendanceSection}>
@@ -1455,34 +1544,23 @@ const HomeScreen = () => {
             </View>
 
             <View style={styles.requestGrid}>
-              <View style={[styles.requestCard, { backgroundColor: '#f5f6ff' }]}>
-                <View style={[styles.requestCardIcon, { backgroundColor: C.blue }]}>
-                  <FileInvoiceIcon color="#fff" size={14} />
-                </View>
-                <Text style={styles.requestCardCount}>{requestCounts.total}</Text>
-                <Text style={styles.requestCardLabel}>Request</Text>
-              </View>
-              <View style={[styles.requestCard, { backgroundColor: '#f0f9f4' }]}>
-                <View style={[styles.requestCardIcon, { backgroundColor: C.green }]}>
-                  <CheckCircleIcon color="#fff" size={14} />
-                </View>
-                <Text style={styles.requestCardCount}>{requestCounts.approved}</Text>
-                <Text style={styles.requestCardLabel}>Approved</Text>
-              </View>
-              <View style={[styles.requestCard, { backgroundColor: '#fff1f1' }]}>
-                <View style={[styles.requestCardIcon, { backgroundColor: C.rose }]}>
-                  <XCircleIcon color="#fff" size={14} />
-                </View>
-                <Text style={styles.requestCardCount}>{requestCounts.deny}</Text>
-                <Text style={styles.requestCardLabel}>Deny</Text>
-              </View>
-              <View style={[styles.requestCard, { backgroundColor: '#fff8f0' }]}>
-                <View style={[styles.requestCardIcon, { backgroundColor: C.orange }]}>
-                  <EditIcon color="#fff" size={14} />
-                </View>
-                <Text style={[styles.requestCardCount, { color: C.orange }]}>{requestCounts.pending}</Text>
-                <Text style={styles.requestCardLabel}>Pending</Text>
-              </View>
+              {REQUEST_STATS.map(({ key, label, color }, i) => {
+                const Icon = [FileInvoiceIcon, CheckCircleIcon, EditIcon, XCircleIcon][i];
+                return (
+                  <View
+                    key={key}
+                    style={[styles.requestCard, { backgroundColor: REQUEST_CARD_BG[i] }]}
+                  >
+                    <View style={[styles.requestCardIcon, { backgroundColor: color }]}>
+                      <Icon color="#fff" size={14} />
+                    </View>
+                    <Text style={[styles.requestCardCount, i > 0 && { color }]}>
+                      {requestCounts[key]}
+                    </Text>
+                    <Text style={styles.requestCardLabel}>{label}</Text>
+                  </View>
+                );
+              })}
             </View>
           </View>
 
@@ -1802,6 +1880,12 @@ const HomeScreen = () => {
           setShowOnamExperience(false);
           triggerOnamCelebration();
         }}
+      />
+
+      {/* ── TrellisCon 2026 Sheet ── */}
+      <TrellisConSheet
+        visible={showTrellisConSheet}
+        onClose={() => setShowTrellisConSheet(false)}
       />
 
       {/* ── Onboarding Tour ── */}
@@ -2125,9 +2209,40 @@ const styles = StyleSheet.create({
     paddingRight: 12,
     overflow: 'hidden',
   },
+  heroTrellisConBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 16,
+    width: width - 32,
+    height: 108,
+    paddingLeft: 20,
+    paddingRight: 12,
+    overflow: 'hidden',
+  },
+  heroTrellisConContent: { flex: 1, justifyContent: 'center' },
   heroContent: { flex: 1 },
   heroGreeting: { fontSize: 16, fontWeight: '700', color: C.charcoal },
   heroSubtext: { fontSize: 13, color: C.midGray, marginTop: 4 },
+  heroGreetingLight: { fontSize: 13, fontWeight: '700', color: '#fff' },
+  heroSubtextLight: { fontSize: 11, color: 'rgba(255,255,255,0.85)', marginTop: 3 },
+  heroKnowMoreBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    alignSelf: 'flex-start',
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: '#fff',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.15,
+    shadowRadius: 6,
+    elevation: 3,
+  },
+  heroKnowMoreText: { fontSize: 11, fontWeight: '700', color: '#312E81' },
   heroImage: { width: 106, height: 106, resizeMode: 'contain', marginBottom: 0 },
   bannerDots: {
     flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
@@ -2184,6 +2299,24 @@ const styles = StyleSheet.create({
   punchCardTextWrap: {},
   punchCardLabel: { fontSize: 12, fontWeight: '700', color: 'rgba(255,255,255,0.85)', letterSpacing: 0.5, textTransform: 'uppercase' },
   punchCardTime: { fontSize: 14, fontWeight: '700', color: '#fff', marginTop: 2 },
+  shiftCard: {
+    marginHorizontal: 16,
+    marginBottom: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+    borderWidth: 1,
+    borderColor: C.mist,
+    borderRadius: 12,
+    backgroundColor: C.white,
+    overflow: 'hidden',
+  },
+  shiftCardGradient: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 104 },
+  shiftCardContent: { minWidth: 0 },
+  shiftCardLabel: { fontSize: 10, fontWeight: '700', color: C.softGray, letterSpacing: 0.65 },
+  shiftCardDetails: { flexDirection: 'row', alignItems: 'center', marginTop: 6, minWidth: 0 },
+  shiftCardDot: { width: 7, height: 7, borderRadius: 4, marginRight: 7 },
+  shiftCardName: { flexShrink: 1, fontSize: 14, fontWeight: '700', fontStyle: 'italic', color: C.charcoal },
+  shiftCardTime: { fontSize: 12, fontWeight: '600', color: C.midGray, marginLeft: 7 },
 
   // ── My Attendance ──
   attendanceSection: {

@@ -14,7 +14,12 @@ import {
 
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth, fetchWithAuth } from '../utils/auth';
-import { filterOwnRecords } from '../utils/attendance';
+import {
+  filterOwnRecords,
+  fetchOwnUsername,
+  fetchAttendanceForDate,
+  fetchMonthlyAttendanceMap,
+} from '../utils/attendance';
 import ErrorState from '../components/ErrorState';
 import Skeleton from '../components/Skeleton';
 
@@ -50,6 +55,7 @@ const ATT_COLORS: Record<string, string> = {
   half: C.blue,
   late: C.yellow,
   on_leave: C.violet,
+  unpaid_leave: C.red,
   absent: C.red,
   weekend: C.pink,
   not_marked: 'transparent',
@@ -61,6 +67,7 @@ const ATT_LEGEND = [
   { label: 'Late', color: C.yellow },
   { label: 'Leave', color: C.violet },
   { label: 'Absent', color: C.red },
+  { label: 'Unpaid Leave', color: C.red },
   { label: 'Holiday', color: C.pink },
 ];
 
@@ -116,39 +123,61 @@ type Holiday = {
   is_paid: boolean;
 };
 
-const fetchMonthlyAttendance = async (year: number, month: number): Promise<Record<number, string>> => {
+
+// ── Approved leave days ───────────────────────────────────────
+// GET /attendance/leave-requests/ returns `leave_type_payment_status`
+// ("paid" / "unpaid") on every request row, so the paid-vs-unpaid flag does not
+// need a join against /master/leave-types/active/.
+//
+// This returns day-of-month -> 'on_leave' (paid) | 'unpaid_leave' (unpaid) for
+// APPROVED requests only, so a day is never coloured before it is sanctioned.
+//
+// This list — not GET /attendance/?date= — is authoritative for which days
+// are leave: the attendance endpoint reports an approved leave day as `absent`
+// as often as `on_leave`, which is what painted paid leave red.
+//
+// Admin accounts receive every employee's leave requests from this endpoint,
+// so scope the rows to the logged-in user before colouring. Rows only carry
+// `user_username` on some backends, so filtering is applied only when the
+// field is actually present (otherwise behaviour is unchanged).
+const fetchLeaveDayStatus = async (year: number, month: number, ownUsername: string | null): Promise<Record<number, string>> => {
+  const map: Record<number, string> = {};
   try {
-    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`);
-    if (!res || !res.ok) return {};
-    const data = await res.json();
-    const days: Record<number, string> = {};
-    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
-    list.forEach((item: any) => {
-      if (!item.date) return;
-      const d = new Date(item.date);
-      if (d.getFullYear() !== year || d.getMonth() !== month) return;
-      const day = d.getDate();
-      if (item.status === 'present' || item.is_present) days[day] = 'present';
-      else if (item.status === 'half_day' || item.is_half_day) days[day] = 'half';
-      else if (item.status === 'late') days[day] = 'late';
-      else if (item.status === 'on_leave' || item.is_on_leave) days[day] = 'on_leave';
-      else if (item.status === 'absent' || item.is_absent) days[day] = 'absent';
-    });
-    return days;
-  } catch { return {}; }
+    const res = await fetchWithAuth(`${BASE_URL}/attendance/leave-requests/`);
+    if (!res || !res.ok) return map;
+    const data = await res.json().catch(() => null);
+    const raw: any[] = Array.isArray(data) ? data : (data?.results ?? data?.data ?? []);
+    const hasOwner = raw.some((r: any) => r && typeof r.user_username === 'string' && r.user_username);
+    const list = hasOwner ? filterOwnRecords(raw, ownUsername) : raw;
+    for (const r of list) {
+      if (String(r?.status ?? '').toLowerCase() !== 'approved') continue;
+      const isUnpaid = String(r?.leave_type_payment_status ?? '').toLowerCase() === 'unpaid';
+      // Anything that isn't explicitly "unpaid" counts as paid.
+      const status = isUnpaid ? 'unpaid_leave' : 'on_leave';
+      // Split YYYY-MM-DD into parts and rebuild as LOCAL dates. `new Date(str)`
+      // parses as UTC midnight, which renders a day early on negative-UTC devices.
+      const [sy, sm, sd] = String(r.start_date ?? '').slice(0, 10).split('-').map(Number);
+      const [ey, em, ed] = String(r.end_date ?? '').slice(0, 10).split('-').map(Number);
+      if (!sy || !ey || !sd || !ed) continue;
+      const last = new Date(ey, em - 1, ed);
+      // Expand start_date..end_date, clipped to the month being viewed, so a
+      // request spanning a month boundary marks days in both months.
+      for (let d = new Date(sy, sm - 1, sd); d <= last; d.setDate(d.getDate() + 1)) {
+        if (d.getFullYear() !== year || d.getMonth() !== month) continue;
+        const day = d.getDate();
+        // On overlap an unpaid request wins, matching its red cell colour.
+        if (map[day] === 'unpaid_leave') continue;
+        map[day] = status;
+      }
+    }
+  } catch {}
+  console.log('[Cal] approved leave days', MONTHS[month], year, map);
+  return map;
 };
 
-const fetchAttendanceByDate = async (year: number, month: number, day: number) => {
+const fetchAttendanceByDate = async (year: number, month: number, day: number, ownUsername: string | null) => {
   try {
-    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`);
-    if (!res || !res.ok) return null;
-    const data = await res.json();
-    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
-    const rec = list.find((item: any) => {
-      if (!item.date) return false;
-      const d = new Date(item.date);
-      return d.getDate() === day && d.getMonth() === month && d.getFullYear() === year;
-    });
+    const rec = await fetchAttendanceForDate(year, month, day, ownUsername);
     if (!rec) return null;
     const formatTime = (iso: string | null | undefined): string | null => {
       if (!iso) return null;
@@ -198,6 +227,7 @@ const CalendarScreen = () => {
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [ownUsername, setOwnUsername] = useState<string | null>(null);
 
   const loadMonthData = useCallback(async (y: number, m: number) => {
     setLoading(true);
@@ -205,11 +235,25 @@ const CalendarScreen = () => {
     setSelectedDay(null);
     setDayDetail(null);
     try {
-      const [att, hols] = await Promise.all([
-        fetchMonthlyAttendance(y, m),
+      const own = await fetchOwnUsername();
+      const [att, hols, leaveDays] = await Promise.all([
+        fetchMonthlyAttendanceMap(y, m, own),
         fetchHolidays(y, m),
+        fetchLeaveDayStatus(y, m, own),
       ]);
+      setOwnUsername(own);
       const merged = { ...att };
+      // The `?date=` endpoint already reports leave as `leave` (violet) and
+      // unpaid leave as `absent` (red). The leave-requests list only fills the
+      // gaps it reports as absent / unmarked — it never recolours an explicit
+      // `leave`, and never a real punch (present, half, late).
+      Object.entries(leaveDays).forEach(([day, status]) => {
+        const cur = merged[Number(day)];
+        if (cur === undefined || cur === 'not_marked' || cur === 'absent') {
+          merged[Number(day)] = status;
+        }
+      });
+      // Holidays still win over attendance, as before.
       hols.forEach(h => {
         const d = new Date(h.date);
         merged[d.getDate()] = 'weekend';
@@ -243,10 +287,10 @@ const CalendarScreen = () => {
   useEffect(() => {
     if (selectedDay === null) { setDayDetail(null); return; }
     setDetailLoading(true);
-    fetchAttendanceByDate(viewYear, viewMonth, selectedDay).then(data => {
+    fetchAttendanceByDate(viewYear, viewMonth, selectedDay, ownUsername).then(data => {
       setDayDetail(data);
     }).finally(() => setDetailLoading(false));
-  }, [selectedDay, viewYear, viewMonth]);
+  }, [selectedDay, viewYear, viewMonth, ownUsername]);
 
   const prevMonth = () => {
     if (viewMonth === 0) { setViewMonth(11); setViewYear(y => y - 1); }
@@ -275,7 +319,8 @@ const CalendarScreen = () => {
     present: Object.values(attendance).filter(v => v === 'present').length,
     half: Object.values(attendance).filter(v => v === 'half').length,
     late: Object.values(attendance).filter(v => v === 'late').length,
-    absent: Object.values(attendance).filter(v => v === 'absent').length,
+    // Unpaid leave is reported as absent, matching its red cell colour.
+    absent: Object.values(attendance).filter(v => v === 'absent' || v === 'unpaid_leave').length,
     leave: Object.values(attendance).filter(v => v === 'on_leave').length,
   };
 
@@ -439,6 +484,29 @@ const CalendarScreen = () => {
         {selectedDay !== null && (() => {
           const holidayInfo = holidays.find(h => new Date(h.date).getDate() === selectedDay);
           const isHoliday = !!holidayInfo;
+          // The API's raw status can disagree with the cell — an approved leave day
+          // often comes back as `absent` — so prefer the calendar map for leave.
+          const cellStatus = attendance[selectedDay];
+          const isUnpaidLeave = !isHoliday && cellStatus === 'unpaid_leave';
+          const isPaidLeave = !isHoliday && cellStatus === 'on_leave';
+          const isLeaveStatus = isUnpaidLeave || isPaidLeave || dayDetail?.status === 'on_leave';
+
+          const badgeBg = isUnpaidLeave ? '#FEF2F2'
+            : isLeaveStatus ? '#FFF7ED'
+            : dayDetail?.status === 'present' ? '#ECFDF5'
+            : dayDetail?.status === 'half_day' ? '#EFF6FF'
+            : dayDetail?.status === 'absent' ? '#F1F5F9'
+            : '#F8FAFC';
+          const badgeFg = isUnpaidLeave ? C.red
+            : isLeaveStatus ? C.orange
+            : dayDetail?.status === 'present' ? C.green
+            : dayDetail?.status === 'half_day' ? '#93C5FD'
+            : C.softGray;
+          const badgeLabel = detailLoading ? '...'
+            : isUnpaidLeave ? 'unpaid leave'
+            : isPaidLeave ? 'on leave'
+            : dayDetail?.status ? dayDetail.status.replace('_', ' ')
+            : 'Not marked';
 
           if (isHoliday) {
             return (
@@ -481,23 +549,9 @@ const CalendarScreen = () => {
                 <Text style={styles.detailTitle}>
                   {selectedDay} {MONTHS[viewMonth]} {viewYear}
                 </Text>
-                <View style={[
-                  styles.statusBadge,
-                  dayDetail?.status === 'present' && { backgroundColor: '#ECFDF5' },
-                  dayDetail?.status === 'half_day' && { backgroundColor: '#EFF6FF' },
-                  dayDetail?.status === 'absent' && { backgroundColor: '#F1F5F9' },
-                  dayDetail?.status === 'on_leave' && { backgroundColor: '#FFF7ED' },
-                  !dayDetail && { backgroundColor: '#F8FAFC' },
-                ]}>
-                  <Text style={[
-                    styles.statusBadgeText,
-                    dayDetail?.status === 'present' && { color: C.green },
-                    dayDetail?.status === 'half_day' && { color: '#93C5FD' },
-                    dayDetail?.status === 'absent' && { color: C.softGray },
-                    dayDetail?.status === 'on_leave' && { color: C.orange },
-                    !dayDetail && { color: C.softGray },
-                  ]}>
-                    {detailLoading ? '...' : (dayDetail?.status ? dayDetail.status.replace('_', ' ') : 'Not marked')}
+                <View style={[styles.statusBadge, { backgroundColor: badgeBg }]}>
+                  <Text style={[styles.statusBadgeText, { color: badgeFg }]}>
+                    {badgeLabel}
                   </Text>
                 </View>
               </View>

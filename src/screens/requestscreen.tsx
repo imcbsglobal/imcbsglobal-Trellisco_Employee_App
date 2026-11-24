@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -7,7 +7,7 @@ import {
   TextInput,
   StatusBar,
   Animated,
-  Dimensions,
+  useWindowDimensions,
   Platform,
   Modal,
   KeyboardAvoidingView,
@@ -21,7 +21,9 @@ import { TimerPickerModal } from 'react-native-timer-picker';
 import { LinearGradient } from 'expo-linear-gradient';
 
 import { Auth, fetchWithAuth } from '../utils/auth';
-import { filterOwnRecords } from '../utils/attendance';
+import { fetchOwnUsername, fetchMonthlyAttendanceMap } from '../utils/attendance';
+import { fetchAllRequests, countByStatus, NormalisedRequest } from '../utils/requestStats';
+import RequestStatsRow from '../components/RequestStatsRow';
 import * as Notifications from 'expo-notifications';
 
 // ── API Base & Helpers ────────────────────────────────────────
@@ -48,6 +50,7 @@ const formatDisplayDate = (value: string): string => {
 const api = {
   submitLeave: async (payload: {
     leave_type: string;
+    leave_type_obj?: number;
     start_date: string;
     end_date: string;
     reason: string;
@@ -138,6 +141,30 @@ const api = {
     }
   },
 
+  submitRegularize: async (payload: {
+    date: string;
+    correction_type: string;
+    check_in_time: string;
+    reason: string;
+  }) => {
+    const url = `${BASE_URL}/attendance/regularization-requests/`;
+    const body = JSON.stringify(payload);
+    console.log('── REGULARIZE REQUEST ──');
+    console.log('URL:', url);
+    console.log('Body:', body);
+    try {
+      const res = await fetchWithAuth(url, { method: 'POST', body });
+      if (!res) throw new Error('Session expired. Please log in again.');
+      const data = await res.json().catch(() => ({}));
+      console.log('Status:', res.status, 'Data:', JSON.stringify(data, null, 2));
+      if (!res.ok) throw new Error(data?.non_field_errors?.[0] || data?.date?.[0] || data?.correction_type?.[0] || data?.detail || data?.message || `Error ${res.status}`);
+      return data;
+    } catch (e: any) {
+      console.log('REGULARIZE FETCH ERROR:', e.message);
+      throw e;
+    }
+  },
+
   cancelLeave: async (id: number | string) => {
     const url = `${BASE_URL}/attendance/leave-requests/${id}/`;
     console.log('── CANCEL LEAVE ── URL:', url);
@@ -193,7 +220,18 @@ const api = {
     return data;
   },
 
-  fetchLeaveTypes: async (): Promise<{ label: string; value: string }[]> => {
+  cancelRegularize: async (id: number | string) => {
+    const url = `${BASE_URL}/attendance/regularization-requests/${id}/`;
+    console.log('── CANCEL REGULARIZE ── URL:', url);
+    const res = await fetchWithAuth(url, { method: 'DELETE' });
+    if (!res) throw new Error('Session expired. Please log in again.');
+    const data = await res.json().catch(() => ({}));
+    console.log('Status:', res.status, 'Data:', JSON.stringify(data));
+    if (!res.ok) throw new Error(data?.error || `Error ${res.status}`);
+    return data;
+  },
+
+  fetchLeaveTypes: async (): Promise<{ id?: number; label: string; value: string }[]> => {
     const url = `${BASE_URL}/master/leave-types/active/`;
     console.log('── FETCH LEAVE TYPES ── URL:', url);
     const res = await fetchWithAuth(url);
@@ -205,100 +243,44 @@ const api = {
     else if (Array.isArray(data.results)) list = data.results;
     else if (Array.isArray(data.data)) list = data.data;
     else list = [];
-    // POST /attendance/leave-requests/ validates leave_type against choices
-    // WITHOUT the "_leave" suffix ("casual", "sick", ... — see git 2a29192).
-    // `category` is "casual_leave" → strip to get the valid choice value.
-    const choiceValue = (v: string) => (v.endsWith('_leave') ? v.slice(0, -6) : v);
+    // POST /attendance/leave-requests/ only accepts two leave_type values:
+    // "casual" for casual leave, and "other" for every other leave type.
+    // The backend leaves-types API sets `category` to "casual_leave" for every
+    // row, so the actual kind is identified by `name` (e.g. "Sick Leave", "LOP").
+    // The precise type is carried by `leave_type_obj` (the id below).
+    const isCasual = (lt: any): boolean => {
+      const name = String(lt?.name ?? lt?.category_display ?? '').toLowerCase();
+      return name.includes('casual');
+    };
     return list
       .filter((lt: any) => typeof lt?.category === 'string' && lt.category.length > 0)
       .map((lt: any) => ({
+        id: lt.id,
         label: lt.name ?? lt.category_display ?? lt.category,
-        value: choiceValue(lt.category),
+        value: isCasual(lt) ? 'casual' : 'other',
       }));
   },
 
-  fetchRequests: async () => {
-    const [leaveRes, lateRes, earlyRes, wfhRes, salaryRes] = await Promise.all([
-      fetchWithAuth(`${BASE_URL}/attendance/leave-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/late-arrival-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/early-departure-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/wfh-requests/`),
-      fetchWithAuth(`${BASE_URL}/attendance/salary-advance-requests/`),
-    ]);
-
-    const toJson = async (r: Response | null, label: string) => {
-      console.log(`── FETCH ${label} ── status:`, r?.status);
-      if (!r || !r.ok) { console.log(`${label} not ok, skipping`); return []; }
-      const data = await r.json();
-      console.log(`${label} raw:`, JSON.stringify(data).slice(0, 300));
-      // Handles: plain array, { results: [] }, { attendance: [] }, { data: [] }
-      if (Array.isArray(data)) return data;
-      if (Array.isArray(data.results)) return data.results;
-      if (Array.isArray(data.data)) return data.data;
-      if (Array.isArray(data.attendance)) return data.attendance;
-      if (data.attendance && typeof data.attendance === 'object') return [data.attendance];
-      // Last resort: if it looks like a single object with an id, wrap it
-      if (data.id) return [data];
-      return [];
-    };
-
-    const [leaves, lates, earlies, wfhs, salaries] = await Promise.all([
-      toJson(leaveRes, 'LEAVE'),
-      toJson(lateRes,  'LATE'),
-      toJson(earlyRes, 'EARLY'),
-      toJson(wfhRes,   'WFH'),
-      toJson(salaryRes, 'SALARY'),
-    ]);
-
-    console.log('Parsed counts — leaves:', leaves.length, 'lates:', lates.length, 'earlies:', earlies.length, 'wfhs:', wfhs.length, 'salaries:', salaries.length);
-
-    // Normalise all into a unified shape
-    const normalise = (items: any[], type: string) =>
-      items.map((item: any, i: number) => ({
-        id:         item.id ?? `${type[0]}${i + 1}`,
-        type,
-        subtype:
-  type === 'Leave'
-    ? item.leave_type_display ?? item.leave_type ?? 'Leave'
-    : type === 'Late'
-    ? 'Late Arrival'
-    : type === 'WFH'
-    ? 'Work From Home'
-    : type === 'Salary'
-    ? `Salary Advance – ${item.amount_display ?? item.amount ?? ''}`
-    : 'Early Departure',
-status:
-  type === 'Late'
-    ? capitalise(item.late_request_status ?? item.status ?? 'Pending')
-    : type === 'Early'
-    ? capitalise(item.early_departure_status ?? item.status ?? 'Pending')
-    : capitalise(item.status ?? 'Pending'),        from:       item.start_date ?? item.date ?? item.created_at?.split('T')[0] ?? '',
-        to:         item.end_date   ?? item.date ?? item.created_at?.split('T')[0] ?? '',
-        days:       item.total_days ?? item.days_count ?? null,
-       reason:
-  type === 'Late'
-    ? item.late_request_reason ?? item.reason ?? ''
-    : item.reason ?? '',
-appliedOn:  item.applied_on ?? item.created_at?.split('T')[0] ?? '',
-approvedBy:
-  type === 'Late'
-    ? item.late_approved_by_name ?? null
-    : item.reviewed_by_name ?? item.approved_by ?? null,
-      }));
-
-    return [
-      ...normalise(leaves,   'Leave'),
-      ...normalise(lates,    'Late'),
-      ...normalise(earlies,  'Early'),
-      ...normalise(wfhs,     'WFH'),
-      ...normalise(salaries, 'Salary'),
-    ];
+  fetchCorrectionTypes: async (): Promise<string[]> => {
+    const url = `${BASE_URL}/attendance/regularization-requests/`;
+    console.log('── FETCH CORRECTION TYPES ── URL:', url);
+    try {
+      const res = await fetchWithAuth(url, { method: 'OPTIONS' });
+      if (!res || !res.ok) return [...CORRECTION_TYPES];
+      const data = await res.json().catch(() => ({}));
+      const choices = data?.actions?.POST?.correction_type?.choices;
+      if (Array.isArray(choices) && choices.length > 0) {
+        const labels = choices.map((c: any) => c.display_name ?? c.value).filter(Boolean);
+        if (labels.length > 0) return labels;
+      }
+    } catch (e: any) {
+      console.log('Correction types fetch failed:', e.message);
+    }
+    return [...CORRECTION_TYPES];
   },
+
+  fetchRequests: async () => fetchAllRequests(),
 };
-
-const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-
-const { width } = Dimensions.get('window');
 
 // ── Brand Tokens ──────────────────────────────────────────────
 const C = {
@@ -371,6 +353,14 @@ const SalaryIcon = ({ color, size = 22 }: { color: string; size?: number }) => (
     <Path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z" stroke={color} strokeWidth="1.8" />
     <Path d="M14.5 9.5c-.5-.8-1.4-1.3-2.5-1.3s-2 .5-2.5 1.3c-.5.8-.5 1.7 0 2.5s1.4 1.3 2.5 1.3 2 .5 2.5 1.3.5 1.7 0 2.5-1.4 1.3-2.5 1.3-2-.5-2.5-1.3" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
     <Path d="M12 7v1M12 16v1" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
+const RegularizeIcon = ({ color, size = 22 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="4" width="18" height="18" rx="2" stroke={color} strokeWidth="1.8" />
+    <Path d="M16 2v4M8 2v4M3 10h18" stroke={color} strokeWidth="1.8" strokeLinecap="round" />
+    <Path d="M15.5 14.8l-3.2 3.2-1.8-1.8" stroke={color} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
   </Svg>
 );
 
@@ -459,6 +449,48 @@ const LeaveTypePicker = ({
   </Modal>
 );
 
+// ── Correction Type Picker Modal ─────────────────────────────
+const CORRECTION_TYPES = [
+  'Swipe Not Marked',
+  'Wrong Check-In Time',
+  'Wrong Check-Out Time',
+  'Missed Punch In',
+  'Missed Punch Out',
+  'Other',
+];
+
+const CorrectionTypePicker = ({
+  visible, types, selectedIndex, onSelect, onClose,
+}: {
+  visible: boolean;
+  types: string[];
+  selectedIndex: number;
+  onSelect: (i: number) => void;
+  onClose: () => void;
+}) => (
+  <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <TouchableOpacity style={styles.modalOverlay} activeOpacity={1} onPress={onClose}>
+      <View style={styles.pickerSheet}>
+        <View style={styles.pickerHandle} />
+        <Text style={styles.pickerTitle}>What Needs Correction</Text>
+        {types.map((ct, i) => (
+          <TouchableOpacity
+            key={`${ct}-${i}`}
+            style={styles.pickerRow}
+            onPress={() => { onSelect(i); onClose(); }}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.pickerRowText, selectedIndex === i && { color: C.blue, fontWeight: '700' }]}>
+              {ct}
+            </Text>
+            {selectedIndex === i && <CheckIcon color={C.blue} />}
+          </TouchableOpacity>
+        ))}
+      </View>
+    </TouchableOpacity>
+  </Modal>
+);
+
 // ── Request Detail Modal ──────────────────────────────────────
 const RequestDetailModal = ({
   item, visible, onClose, onCancel,
@@ -466,72 +498,168 @@ const RequestDetailModal = ({
   item: any | null;
   visible: boolean;
   onClose: () => void;
-  onCancel?: (item: any) => void;
+  onCancel?: (item: any) => Promise<{ ok: boolean; message: string }>;
 }) => {
+  const [step, setStep]             = useState<'detail' | 'confirm' | 'result'>('detail');
+  const [cancelling, setCancelling] = useState(false);
+  const [result, setResult]         = useState<{ type: 'success' | 'error'; title: string; message: string } | null>(null);
+
+  useEffect(() => {
+    if (visible) {
+      setStep('detail');
+      setCancelling(false);
+      setResult(null);
+    }
+  }, [visible, item?.id, item?.type]);
+
+  const handleConfirmCancel = useCallback(async () => {
+    if (!item || !onCancel || cancelling) return;
+    setCancelling(true);
+    try {
+      const res = await onCancel(item);
+      setResult({
+        type: res.ok ? 'success' : 'error',
+        title: res.ok ? 'Request Cancelled' : 'Cancel Failed',
+        message: res.message,
+      });
+    } catch (e: any) {
+      setResult({ type: 'error', title: 'Cancel Failed', message: e?.message ?? 'Could not cancel request.' });
+    } finally {
+      setCancelling(false);
+      setStep('result');
+    }
+  }, [item, onCancel, cancelling]);
+
   if (!item) return null;
+
   const s = statusStyle(item.status);
   const t = typeStyle(item.type);
   const isPending = item.status === 'Pending';
+
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.modalOverlay}>
-        <View style={styles.detailSheet}>
-          <View style={styles.pickerHandle} />
+      {step === 'detail' ? (
+        <View style={styles.modalOverlay}>
+          <View style={styles.detailSheet}>
+            <View style={styles.pickerHandle} />
 
-          {/* Header */}
-          <View style={styles.detailHeader}>
-            <View>
-              <View style={[styles.typePill, { backgroundColor: t.bg }]}>
-                <Text style={[styles.typePillText, { color: t.color }]}>{item.type.toUpperCase()}</Text>
+            {/* Header */}
+            <View style={styles.detailHeader}>
+              <View>
+                <View style={[styles.typePill, { backgroundColor: t.bg }]}>
+                  <Text style={[styles.typePillText, { color: t.color }]}>{item.type.toUpperCase()}</Text>
+                </View>
+                <Text style={styles.detailSubtype}>{item.subtype}</Text>
               </View>
-              <Text style={styles.detailSubtype}>{item.subtype}</Text>
+              <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
+                <CloseIcon color={C.midGray} />
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
-              <CloseIcon color={C.midGray} />
+
+            <View style={[styles.statusBanner, { backgroundColor: s.bg }]}>
+              <Text style={[styles.statusBannerText, { color: s.color }]}>
+                {item.status === 'Pending' ? '⏳ Pending Approval' : item.status === 'Approved' ? '✓ Approved' : '✕ Rejected'}
+              </Text>
+            </View>
+
+            {/* Detail rows */}
+            {[
+              ['Applied On',   formatDisplayDate(item.appliedOn)],
+              ['Date',         item.from === item.to ? item.from : `${item.from} → ${item.to}`],
+              ...(item.days ? [['Duration', `${item.days} day${item.days > 1 ? 's' : ''}`]] : []),
+              ['Approved By',  item.approvedBy ?? 'Awaiting'],
+            ].map(([k, v], index) => (
+              <View key={`${k}-${index}`} style={styles.detailRow}>
+                <Text style={styles.detailKey}>{k}</Text>
+                <Text style={styles.detailVal}>{v}</Text>
+              </View>
+            ))}
+
+            {item.checkIn || item.checkOut ? (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailKey}>CHECK IN / OUT</Text>
+                <Text style={styles.detailVal}>
+                  {[item.checkIn, item.checkOut].filter(Boolean).join('  →  ')}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={styles.detailReasonBox}>
+              <Text style={styles.detailReasonLabel}>REASON</Text>
+              <Text style={styles.detailReasonText}>{item.reason}</Text>
+            </View>
+
+            {isPending && onCancel && (
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setStep('confirm')}
+                activeOpacity={0.85}
+              >
+                <CloseIcon color={C.white} size={16} />
+                <Text style={styles.cancelBtnText}>Cancel Request</Text>
+              </TouchableOpacity>
+            )}
+
+            <TouchableOpacity style={styles.closeFullBtn} onPress={onClose} activeOpacity={0.85}>
+              <Text style={styles.closeFullBtnText}>Close</Text>
             </TouchableOpacity>
           </View>
-
-          <View style={[styles.statusBanner, { backgroundColor: s.bg }]}>
-            <Text style={[styles.statusBannerText, { color: s.color }]}>
-              {item.status === 'Pending' ? '⏳ Pending Approval' : item.status === 'Approved' ? '✓ Approved' : '✕ Rejected'}
-            </Text>
-          </View>
-
-          {/* Detail rows */}
-          {[
-            ['Request ID',   item.id],
-            ['Applied On',   formatDisplayDate(item.appliedOn)],
-            ['Date',         item.from === item.to ? item.from : `${item.from} → ${item.to}`],
-            ...(item.days ? [['Duration', `${item.days} day${item.days > 1 ? 's' : ''}`]] : []),
-            ['Approved By',  item.approvedBy ?? 'Awaiting'],
-          ].map(([k, v], index) => (
-            <View key={`${k}-${index}`} style={styles.detailRow}>
-              <Text style={styles.detailKey}>{k}</Text>
-              <Text style={styles.detailVal}>{v}</Text>
-            </View>
-          ))}
-
-          <View style={styles.detailReasonBox}>
-            <Text style={styles.detailReasonLabel}>REASON</Text>
-            <Text style={styles.detailReasonText}>{item.reason}</Text>
-          </View>
-
-          {isPending && onCancel && (
-            <TouchableOpacity
-              style={styles.cancelBtn}
-              onPress={() => onCancel(item)}
-              activeOpacity={0.85}
-            >
-              <CloseIcon color={C.white} size={16} />
-              <Text style={styles.cancelBtnText}>Cancel Request</Text>
-            </TouchableOpacity>
-          )}
-
-          <TouchableOpacity style={styles.closeFullBtn} onPress={onClose} activeOpacity={0.85}>
-            <Text style={styles.closeFullBtnText}>Close</Text>
-          </TouchableOpacity>
         </View>
-      </View>
+      ) : (
+        <View style={styles.popupOverlay}>
+          <View style={styles.popupCard}>
+            {step === 'confirm' ? (
+              <>
+                <View style={[styles.popupIconWrap, { backgroundColor: C.redBg }]}>
+                  <CloseIcon color={C.red} size={24} />
+                </View>
+                <Text style={styles.popupTitle}>Cancel Request?</Text>
+                <Text style={styles.popupDesc}>
+                  This action cannot be undone. Are you sure you want to cancel this {item.type?.toLowerCase()} request?
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
+                  <TouchableOpacity
+                    style={[styles.popupBtn, { flex: 1, backgroundColor: C.offWhite }]}
+                    onPress={() => setStep('detail')}
+                    activeOpacity={0.85}
+                  >
+                    <Text style={[styles.popupBtnText, { color: C.charcoal }]}>Keep</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.popupBtn, { flex: 1, backgroundColor: C.red }]}
+                    onPress={handleConfirmCancel}
+                    activeOpacity={0.85}
+                    disabled={cancelling}
+                  >
+                    {cancelling
+                      ? <ActivityIndicator color={C.white} size="small" />
+                      : <Text style={[styles.popupBtnText, { color: C.white }]}>Yes, Cancel</Text>
+                    }
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={[styles.popupIconWrap, { backgroundColor: result?.type === 'success' ? C.greenBg : C.redBg }]}>
+                  {result?.type === 'success'
+                    ? <CheckIcon color={C.green} size={24} />
+                    : <CloseIcon color={C.red} size={24} />
+                  }
+                </View>
+                <Text style={styles.popupTitle}>{result?.title}</Text>
+                <Text style={styles.popupDesc}>{result?.message}</Text>
+                <TouchableOpacity
+                  style={[styles.popupBtn, { backgroundColor: C.blue }]}
+                  onPress={onClose}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.popupBtnText}>OK</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        </View>
+      )}
     </Modal>
   );
 };
@@ -542,6 +670,11 @@ const MONTHS = ['January','February','March','April','May','June','July','August
 const DatePickerField = ({ value, onChange }: { value: Date | null; onChange: (date: Date) => void }) => {
   const [show, setShow] = useState(false);
   const today = new Date();
+  const { width: windowWidth } = useWindowDimensions();
+  const cardWidth  = Math.min(windowWidth * 0.88, 420);
+  const cellSize   = Math.floor((cardWidth - 40) / 7);
+  const gridWidth  = cellSize * 7;
+  const circleSize = Math.max(Math.round(cellSize * 0.75), 30);
   const [viewYear, setViewYear]   = useState((value ?? today).getFullYear());
   const [viewMonth, setViewMonth] = useState((value ?? today).getMonth());
 
@@ -597,7 +730,7 @@ const DatePickerField = ({ value, onChange }: { value: Date | null; onChange: (d
           onPress={() => setShow(false)}
         >
           <TouchableOpacity activeOpacity={1} onPress={() => {}}>
-            <View style={dpStyles.card}>
+            <View style={[dpStyles.card, { width: cardWidth, alignSelf: 'center' }]}>
               {/* Month / Year header */}
               <View style={dpStyles.monthHeader}>
                 <TouchableOpacity onPress={prevMonth} style={dpStyles.navBtn} activeOpacity={0.7}>
@@ -623,14 +756,14 @@ const DatePickerField = ({ value, onChange }: { value: Date | null; onChange: (d
               </View>
 
               {/* Calendar grid */}
-              <View style={dpStyles.grid}>
+              <View style={[dpStyles.grid, { width: gridWidth }]}>
                 {cells.map((day, idx) => {
                   const selected = day !== null && isSelected(day);
                   const todayCell = day !== null && isToday(day);
                   return (
                     <TouchableOpacity
                       key={idx}
-                      style={dpStyles.cell}
+                      style={[dpStyles.cell, { width: cellSize, height: cellSize }]}
                       onPress={() => day !== null && selectDay(day)}
                       activeOpacity={day !== null ? 0.6 : 1}
                       disabled={day === null}
@@ -638,6 +771,7 @@ const DatePickerField = ({ value, onChange }: { value: Date | null; onChange: (d
                       {day !== null && (
                         <View style={[
                           dpStyles.dayCircle,
+                          { width: circleSize, height: circleSize, borderRadius: circleSize / 2 },
                           selected && dpStyles.dayCircleSelected,
                           todayCell && !selected && dpStyles.dayCircleToday,
                         ]}>
@@ -854,7 +988,7 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
   const [submitted, setSubmitted]   = useState(false);
   const [loading, setLoading]       = useState(false);
   const [error, setError]           = useState<string | null>(null);
-  const [leaveTypes, setLeaveTypes] = useState<{ label: string; value: string }[]>([]);
+  const [leaveTypes, setLeaveTypes] = useState<{ id?: number; label: string; value: string }[]>([]);
   const [loadingTypes, setLoadingTypes] = useState(true);
 
   useEffect(() => {
@@ -879,6 +1013,7 @@ const LeaveForm = ({ onSubmit }: { onSubmit: () => void }) => {
     try {
       await api.submitLeave({
         leave_type: leaveTypes[selectedTypeIdx]?.value ?? '',
+        leave_type_obj: leaveTypes[selectedTypeIdx]?.id ?? undefined,
         start_date: formatDate(fromDate),
         end_date:   formatDate(toDate),
         reason:     reason.trim(),
@@ -1268,17 +1403,139 @@ const WfhForm = ({ onSubmit }: { onSubmit: () => void }) => {
   );
 };
 
+// ── Regularize Attendance Form ────────────────────────────────
+const RegularizeForm = ({ onSubmit }: { onSubmit: () => void }) => {
+  const [date, setDate]             = useState<Date | null>(null);
+  const [correctionIdx, setCorrectionIdx] = useState(-1);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [correctionTypes, setCorrectionTypes] = useState<string[]>(CORRECTION_TYPES);
+  const [checkInTime, setCheckInTime] = useState('');
+  const [reason, setReason]         = useState('');
+  const [submitted, setSubmitted]   = useState(false);
+  const [loading, setLoading]       = useState(false);
+  const [error, setError]           = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const types = await api.fetchCorrectionTypes();
+        if (types.length > 0) { setCorrectionTypes(types); setCorrectionIdx(-1); }
+      } catch (e: any) {
+        console.log('Failed to fetch correction types:', e.message);
+      }
+    })();
+  }, []);
+
+  const handleSubmit = async () => {
+    if (!date)                       { setError('Please select a date.'); return; }
+    if (correctionIdx < 0)           { setError('Please select what needs correction.'); return; }
+    if (!checkInTime.trim())         { setError('Please enter your check-in time.'); return; }
+    if (!reason.trim())              { setError('Please enter a reason.'); return; }
+    setError(null);
+    setLoading(true);
+    try {
+      await api.submitRegularize({
+        date: formatDate(date),
+        correction_type: correctionTypes[correctionIdx],
+        check_in_time: checkInTime.trim(),
+        reason: reason.trim(),
+      });
+      setSubmitted(true);
+      Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'Regularization Request Submitted',
+          body: 'Your attendance regularization request has been sent for approval.',
+        },
+        trigger: null,
+      });
+      setTimeout(() => { setSubmitted(false); onSubmit(); }, 1400);
+    } catch (e: any) {
+      setError(e.message ?? 'Submission failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (submitted) {
+    return (
+      <View style={styles.successBox}>
+        <View style={[styles.successIcon, { backgroundColor: C.blue }]}>
+          <CheckIcon color={C.white} size={22} />
+        </View>
+        <Text style={styles.successTitle}>Request Submitted</Text>
+        <Text style={styles.successSub}>Your attendance regularization request has been sent for approval.</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View>
+      <CorrectionTypePicker
+        visible={pickerOpen}
+        types={correctionTypes}
+        selectedIndex={correctionIdx}
+        onSelect={setCorrectionIdx}
+        onClose={() => setPickerOpen(false)}
+      />
+
+      <FormField label="DATE">
+        <DatePickerField value={date} onChange={setDate} />
+      </FormField>
+
+      <FormField label="WHAT NEEDS CORRECTION">
+        <TouchableOpacity
+          style={styles.selectBox}
+          onPress={() => setPickerOpen(true)}
+          activeOpacity={0.8}
+        >
+          <Text style={[styles.selectBoxText, correctionIdx < 0 && { color: C.softGray, fontWeight: '400' }]}>
+            {correctionIdx >= 0 ? correctionTypes[correctionIdx] : 'Select'}
+          </Text>
+          <ChevronDown color={C.midGray} />
+        </TouchableOpacity>
+      </FormField>
+
+      <FormField label="CHECK-IN TIME">
+        <TimePickerField value={checkInTime} onChange={setCheckInTime} />
+      </FormField>
+
+      <FormField label="REASON">
+        <TextInput
+          style={styles.textArea}
+          placeholder="Briefly explain why the correction is needed..."
+          placeholderTextColor={C.softGray}
+          value={reason}
+          onChangeText={setReason}
+          multiline
+          numberOfLines={4}
+          textAlignVertical="top"
+        />
+      </FormField>
+
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      <TouchableOpacity
+        style={[styles.submitBtn, loading && { opacity: 0.7 }]}
+        onPress={handleSubmit}
+        activeOpacity={0.85}
+        disabled={loading}
+      >
+        {loading
+          ? <ActivityIndicator color={C.white} size="small" />
+          : <><RegularizeIcon color={C.white} size={18} /><Text style={styles.submitBtnText}>Submit Regularization Request</Text></>
+        }
+      </TouchableOpacity>
+    </View>
+  );
+};
+
 // ── All Requests List ─────────────────────────────────────────
-const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setRequests: (r: any[]) => void }) => {
-  const [filter, setFilter]             = useState<'All' | 'Leave' | 'Late/Early' | 'WFH' | 'Salary'>('All');
+const AllRequestsList = ({ requests, setRequests }: { requests: NormalisedRequest[]; setRequests: (r: NormalisedRequest[]) => void }) => {
+  const [filter, setFilter]             = useState<'All' | 'Leave' | 'Late/Early' | 'WFH' | 'Salary' | 'Regularize'>('All');
   const [selected, setSelected]         = useState<any | null>(null);
   const [detailVisible, setDetail]      = useState(false);
   const [fetchLoading, setFetchLoading] = useState(true);
   const [fetchError, setFetchError]     = useState<string | null>(null);
   const [showFilter, setShowFilter]     = useState(false);
-  const [cancelling, setCancelling]     = useState(false);
-  const [confirmItem, setConfirmItem]   = useState<any | null>(null);
-  const [resultPopup, setResultPopup]   = useState<{ visible: boolean; type: 'success' | 'error'; title: string; message: string } | null>(null);
 
   const loadRequests = useCallback(async () => {
     setFetchLoading(true);
@@ -1295,10 +1552,7 @@ const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setReques
 
   useEffect(() => { loadRequests(); }, [loadRequests]);
 
-  const doCancelRequest = useCallback(async (item: any) => {
-    if (cancelling) return;
-    setCancelling(true);
-    setConfirmItem(null);
+  const handleCancelRequest = useCallback(async (item: any): Promise<{ ok: boolean; message: string }> => {
     try {
       const cancelMap: Record<string, (id: number | string) => Promise<any>> = {
         Leave:  api.cancelLeave,
@@ -1306,30 +1560,17 @@ const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setReques
         Early:  api.cancelEarly,
         WFH:    api.cancelWfh,
         Salary: api.cancelSalary,
+        Regularize: api.cancelRegularize,
       };
       const cancelFn = cancelMap[item.type];
       if (!cancelFn) throw new Error('Unknown request type.');
       const data = await cancelFn(item.id);
-      setDetail(false);
-      setSelected(null);
       loadRequests();
-      setResultPopup({
-        visible: true,
-        type: 'success',
-        title: 'Request Cancelled',
-        message: data?.message || 'Your request has been cancelled successfully.',
-      });
+      return { ok: true, message: data?.message || 'Your request has been cancelled successfully.' };
     } catch (e: any) {
-      setResultPopup({
-        visible: true,
-        type: 'error',
-        title: 'Cancel Failed',
-        message: e.message ?? 'Could not cancel request.',
-      });
-    } finally {
-      setCancelling(false);
+      return { ok: false, message: e.message ?? 'Could not cancel request.' };
     }
-  }, [cancelling, loadRequests]);
+  }, [loadRequests]);
 
   const filtered = filter === 'All'
     ? requests
@@ -1343,75 +1584,19 @@ const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setReques
     'Late/Early': requests.filter(r => r.type === 'Late' || r.type === 'Early').length,
     WFH:        requests.filter(r => r.type === 'WFH').length,
     Salary:     requests.filter(r => r.type === 'Salary').length,
+    Regularize: requests.filter(r => r.type === 'Regularize').length,
   };
 
-  const FILTERS: Array<'All' | 'Leave' | 'Late/Early' | 'WFH' | 'Salary'> = ['All', 'Leave', 'Late/Early', 'WFH', 'Salary'];
+  const FILTERS: Array<'All' | 'Leave' | 'Late/Early' | 'WFH' | 'Salary' | 'Regularize'> = ['All', 'Leave', 'Late/Early', 'WFH', 'Salary', 'Regularize'];
 
   return (
     <View>
-      {/* Cancel confirmation popup */}
-      <Modal visible={!!confirmItem} transparent animationType="fade" onRequestClose={() => setConfirmItem(null)}>
-        <View style={styles.popupOverlay}>
-          <View style={styles.popupCard}>
-            <View style={[styles.popupIconWrap, { backgroundColor: C.redBg }]}>
-              <CloseIcon color={C.red} size={24} />
-            </View>
-            <Text style={styles.popupTitle}>Cancel Request?</Text>
-            <Text style={styles.popupDesc}>
-              This action cannot be undone. Are you sure you want to cancel this {confirmItem?.type?.toLowerCase()} request?
-            </Text>
-            <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
-              <TouchableOpacity
-                style={[styles.popupBtn, { flex: 1, backgroundColor: C.offWhite }]}
-                onPress={() => setConfirmItem(null)}
-                activeOpacity={0.85}
-              >
-                <Text style={[styles.popupBtnText, { color: C.charcoal }]}>Keep</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.popupBtn, { flex: 1, backgroundColor: C.red }]}
-                onPress={() => doCancelRequest(confirmItem)}
-                activeOpacity={0.85}
-                disabled={cancelling}
-              >
-                {cancelling
-                  ? <ActivityIndicator color={C.white} size="small" />
-                  : <Text style={[styles.popupBtnText, { color: C.white }]}>Yes, Cancel</Text>
-                }
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Result popup */}
-      <Modal visible={!!resultPopup?.visible} transparent animationType="fade" onRequestClose={() => setResultPopup(null)}>
-        <View style={styles.popupOverlay}>
-          <View style={styles.popupCard}>
-            <View style={[styles.popupIconWrap, { backgroundColor: resultPopup?.type === 'success' ? C.greenBg : C.redBg }]}>
-              {resultPopup?.type === 'success'
-                ? <CheckIcon color={C.green} size={24} />
-                : <CloseIcon color={C.red} size={24} />
-              }
-            </View>
-            <Text style={styles.popupTitle}>{resultPopup?.title}</Text>
-            <Text style={styles.popupDesc}>{resultPopup?.message}</Text>
-            <TouchableOpacity
-              style={[styles.popupBtn, { backgroundColor: C.blue }]}
-              onPress={() => setResultPopup(null)}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.popupBtnText}>OK</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
       <RequestDetailModal
+        key={selected ? `${selected.type}-${selected.id}-${detailVisible}` : 'none'}
         item={selected}
         visible={detailVisible}
         onClose={() => setDetail(false)}
-        onCancel={(item) => setConfirmItem(item)}
+        onCancel={handleCancelRequest}
       />
 
       {fetchLoading && (
@@ -1433,21 +1618,6 @@ const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setReques
       )}
       {!fetchLoading && !fetchError && (
         <>
-          {/* Summary stats */}
-          <View style={styles.statsRow}>
-            {[
-              { label: 'Total',    value: requests.length,                                      color: C.charcoal },
-              { label: 'Approved', value: requests.filter(r => r.status === 'Approved').length, color: C.blue     },
-              { label: 'Pending',  value: requests.filter(r => r.status === 'Pending').length,  color: C.midGray  },
-              { label: 'Rejected', value: requests.filter(r => r.status === 'Rejected').length, color: C.softGray },
-            ].map(s => (
-              <View key={s.label} style={styles.statCard}>
-                <Text style={[styles.statValue, { color: s.color }]}>{s.value}</Text>
-                <Text style={styles.statLabel}>{s.label}</Text>
-              </View>
-            ))}
-          </View>
-
           {/* Header with filter icon */}
           <View style={styles.listHeader}>
             <Text style={styles.listHeaderTitle}>My Requests</Text>
@@ -1503,7 +1673,6 @@ const AllRequestsList = ({ requests, setRequests }: { requests: any[]; setReques
                       <View style={[styles.typePill, { backgroundColor: t.bg }]}>
                         <Text style={[styles.typePillText, { color: t.color }]}>{req.type.toUpperCase()}</Text>
                       </View>
-                      <Text style={styles.reqId}>#{req.id}</Text>
                     </View>
                     <View style={[styles.statusPill, { backgroundColor: s.bg }]}>
                       <Text style={[styles.statusPillText, { color: s.color }]}>{req.status}</Text>
@@ -1677,7 +1846,7 @@ const SalaryAdvanceSection = ({ hideHeader, onSubmit: onSubmitted }: { hideHeade
 };
 
 // ── Main Request Screen ───────────────────────────────────────
-type Tab = 'leave' | 'late' | 'early' | 'all' | 'wfh' | 'salary';
+type Tab = 'leave' | 'late' | 'early' | 'all' | 'wfh' | 'salary' | 'regularize';
 
 const TABS: Array<{ key: Tab; label: string; Icon: any; accent: string }> = [
   { key: 'all',   label: 'All',    Icon: ListIcon,  accent: C.blue  },
@@ -1686,7 +1855,12 @@ const TABS: Array<{ key: Tab; label: string; Icon: any; accent: string }> = [
   { key: 'early', label: 'Early',  Icon: EarlyIcon, accent: C.blue  },
   { key: 'wfh',   label: 'WFH',    Icon: WfhIcon,   accent: C.blue  },
   { key: 'salary', label: 'Salary', Icon: SalaryIcon, accent: C.blue },
+  { key: 'regularize', label: 'Regularize', Icon: RegularizeIcon, accent: C.blue },
 ];
+
+const PILL_TABS = TABS.filter(t => t.key !== 'salary' && t.key !== 'regularize');
+const salaryTab = TABS.find(t => t.key === 'salary')!;
+const regularizeTab = TABS.find(t => t.key === 'regularize')!;
 // ── Attendance Calendar Modal ─────────────────────────────────
 const ATT_COLORS: Record<string, string> = {
   present:   '#2563EB',
@@ -1710,32 +1884,15 @@ const ATT_LEGEND = [
 const WEEK_DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const CAL_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
-// Mock attendance data — replace with real API data as needed
-const fetchMonthlyAttendance = async (year: number, month: number): Promise<Record<number, string>> => {
-  try {
-    const res = await fetchWithAuth(`${BASE_URL}/attendance/?year=${year}&month=${month + 1}`);
-    if (!res || !res.ok) return {};
-    const data = await res.json();
-    const days: Record<number, string> = {};
-    const list: any[] = filterOwnRecords(Array.isArray(data) ? data : (data.results ?? data.attendance ?? []));
-    list.forEach((item: any) => {
-      if (!item.date) return;
-      const d = new Date(item.date).getDate();
-      if (item.status === 'present' || item.is_present) days[d] = 'present';
-      else if (item.status === 'half_day' || item.is_half_day) days[d] = 'half';
-      else if (item.status === 'late') days[d] = 'late';
-      else if (item.status === 'on_leave' || item.is_on_leave) days[d] = 'on_leave';
-      else if (item.status === 'absent' || item.is_absent) days[d] = 'absent';
-      else days[d] = 'present';
-    });
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dow = new Date(year, month, d).getDay();
-      if (dow === 0 || dow === 6 && !days[d]) days[d] = 'weekend';
-      if (!days[d]) days[d] = 'not_marked';
-    }
-    return days;
-  } catch { return {}; }
+const fetchMonthlyAttendance = async (year: number, month: number, ownUsername: string | null): Promise<Record<number, string>> => {
+  const days = await fetchMonthlyAttendanceMap(year, month, ownUsername);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dow = new Date(year, month, d).getDay();
+    if (dow === 0 || dow === 6 && !days[d]) days[d] = 'weekend';
+    if (!days[d]) days[d] = 'not_marked';
+  }
+  return days;
 };
 
 const AttendanceCalendarModal = ({ visible, onClose }: { visible: boolean; onClose: () => void }) => {
@@ -1748,20 +1905,22 @@ const AttendanceCalendarModal = ({ visible, onClose }: { visible: boolean; onClo
   useEffect(() => {
     if (!visible) return;
     setCalLoading(true);
-    fetchMonthlyAttendance(viewYear, viewMonth).then(data => {
-      if (Object.keys(data).length > 0) setAttendance(data);
-      else {
-        // fallback: mark weekdays as not_marked
-        const days: Record<number, string> = {};
-        const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
-        for (let d = 1; d <= daysInMonth; d++) {
-          const dow = new Date(viewYear, viewMonth, d).getDay();
-          if (dow === 0 || dow === 6) days[d] = 'weekend';
-          else days[d] = 'not_marked';
+    fetchOwnUsername()
+      .then(own => fetchMonthlyAttendance(viewYear, viewMonth, own))
+      .then(data => {
+        if (Object.keys(data).length > 0) setAttendance(data);
+        else {
+          // fallback: mark weekdays as not_marked
+          const days: Record<number, string> = {};
+          const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+          for (let d = 1; d <= daysInMonth; d++) {
+            const dow = new Date(viewYear, viewMonth, d).getDay();
+            if (dow === 0 || dow === 6) days[d] = 'weekend';
+            else days[d] = 'not_marked';
+          }
+          setAttendance(days);
         }
-        setAttendance(days);
-      }
-    }).finally(() => setCalLoading(false));
+      }).finally(() => setCalLoading(false));
   }, [visible, viewYear, viewMonth]);
 
   const firstDay    = new Date(viewYear, viewMonth, 1).getDay();
@@ -1918,29 +2077,28 @@ const calStyles = StyleSheet.create({
 const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
   const [activeTab, setActiveTab]           = useState<Tab>(initialTab ?? 'all');
   const fadeAnim                            = useRef(new Animated.Value(1)).current;
-  const [sharedRequests, setSharedRequests] = useState<any[]>([]);
+  const [sharedRequests, setSharedRequests] = useState<NormalisedRequest[]>([]);
   const [calVisible, setCalVisible]         = useState(false);
-  const [detailReq, setDetailReq]           = useState<any | null>(null);
-  const [cancelling, setCancelling]         = useState(false);
-  const [confirmItem, setConfirmItem]       = useState<any | null>(null);
-  const [resultPopup, setResultPopup]       = useState<{ visible: boolean; type: 'success' | 'error'; title: string; message: string } | null>(null);
+  const [detailReq, setDetailReq]           = useState<NormalisedRequest | null>(null);
+  const [moreOpen, setMoreOpen]             = useState(false);
 
   useEffect(() => {
     api.fetchRequests().then(setSharedRequests).catch(() => {});
   }, []);
+
+  // Same counters the Home dashboard shows, across all six request types.
+  const requestCounts = useMemo(() => countByStatus(sharedRequests), [sharedRequests]);
 
   const switchTab = (tab: Tab) => {
     Animated.sequence([
       Animated.timing(fadeAnim, { toValue: 0, duration: 120, useNativeDriver: true }),
       Animated.timing(fadeAnim, { toValue: 1, duration: 200, useNativeDriver: true }),
     ]).start();
+    setMoreOpen(false);
     setActiveTab(tab);
   };
 
-  const doCancelRequest = useCallback(async (item: any) => {
-    if (cancelling) return;
-    setCancelling(true);
-    setConfirmItem(null);
+  const handleCancelRequest = useCallback(async (item: any): Promise<{ ok: boolean; message: string }> => {
     try {
       const cancelMap: Record<string, (id: number | string) => Promise<any>> = {
         Leave:  api.cancelLeave,
@@ -1948,100 +2106,32 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
         Early:  api.cancelEarly,
         WFH:    api.cancelWfh,
         Salary: api.cancelSalary,
+        Regularize: api.cancelRegularize,
       };
       const cancelFn = cancelMap[item.type];
       if (!cancelFn) throw new Error('Unknown request type.');
       const data = await cancelFn(item.id);
-      setDetailReq(null);
-      setResultPopup({
-        visible: true,
-        type: 'success',
-        title: 'Request Cancelled',
-        message: data?.message || 'Your request has been cancelled successfully.',
-      });
       const fresh = await api.fetchRequests();
       setSharedRequests(fresh);
+      return { ok: true, message: data?.message || 'Your request has been cancelled successfully.' };
     } catch (e: any) {
-      setResultPopup({
-        visible: true,
-        type: 'error',
-        title: 'Cancel Failed',
-        message: e.message ?? 'Could not cancel request.',
-      });
-    } finally {
-      setCancelling(false);
+      return { ok: false, message: e.message ?? 'Could not cancel request.' };
     }
-  }, [cancelling]);
+  }, []);
 
   const current = TABS.find(t => t.key === activeTab)!;
+  const moreActive = activeTab === 'salary' || activeTab === 'regularize';
 
   return (
     <View style={styles.flex}>
       <StatusBar barStyle="dark-content" backgroundColor={C.white} />
 
-      {/* Cancel confirmation popup */}
-      <Modal visible={!!confirmItem} transparent animationType="fade" onRequestClose={() => setConfirmItem(null)}>
-        <View style={styles.popupOverlay}>
-          <View style={styles.popupCard}>
-            <View style={[styles.popupIconWrap, { backgroundColor: C.redBg }]}>
-              <CloseIcon color={C.red} size={24} />
-            </View>
-            <Text style={styles.popupTitle}>Cancel Request?</Text>
-            <Text style={styles.popupDesc}>
-              This action cannot be undone. Are you sure you want to cancel this {confirmItem?.type?.toLowerCase()} request?
-            </Text>
-            <View style={{ flexDirection: 'row', gap: 10, width: '100%' }}>
-              <TouchableOpacity
-                style={[styles.popupBtn, { flex: 1, backgroundColor: C.offWhite }]}
-                onPress={() => setConfirmItem(null)}
-                activeOpacity={0.85}
-              >
-                <Text style={[styles.popupBtnText, { color: C.charcoal }]}>Keep</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.popupBtn, { flex: 1, backgroundColor: C.red }]}
-                onPress={() => doCancelRequest(confirmItem)}
-                activeOpacity={0.85}
-                disabled={cancelling}
-              >
-                {cancelling
-                  ? <ActivityIndicator color={C.white} size="small" />
-                  : <Text style={[styles.popupBtnText, { color: C.white }]}>Yes, Cancel</Text>
-                }
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Result popup */}
-      <Modal visible={!!resultPopup?.visible} transparent animationType="fade" onRequestClose={() => setResultPopup(null)}>
-        <View style={styles.popupOverlay}>
-          <View style={styles.popupCard}>
-            <View style={[styles.popupIconWrap, { backgroundColor: resultPopup?.type === 'success' ? C.greenBg : C.redBg }]}>
-              {resultPopup?.type === 'success'
-                ? <CheckIcon color={C.green} size={24} />
-                : <CloseIcon color={C.red} size={24} />
-              }
-            </View>
-            <Text style={styles.popupTitle}>{resultPopup?.title}</Text>
-            <Text style={styles.popupDesc}>{resultPopup?.message}</Text>
-            <TouchableOpacity
-              style={[styles.popupBtn, { backgroundColor: C.blue }]}
-              onPress={() => setResultPopup(null)}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.popupBtnText}>OK</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
-
       <RequestDetailModal
+        key={detailReq ? `${detailReq.type}-${detailReq.id}-${!!detailReq}` : 'none'}
         item={detailReq}
         visible={!!detailReq}
         onClose={() => setDetailReq(null)}
-        onCancel={(item) => setConfirmItem(item)}
+        onCancel={handleCancelRequest}
       />
 
       {/* Header */}
@@ -2061,7 +2151,7 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
 
       {/* Tab Bar */}
       <View style={styles.tabBar}>
-        {TABS.map(tab => {
+        {PILL_TABS.map(tab => {
           const isActive = activeTab === tab.key;
           return (
             <TouchableOpacity
@@ -2077,7 +2167,58 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
             </TouchableOpacity>
           );
         })}
+
+        {/* More pill with dropdown */}
+        <View style={styles.moreWrap}>
+          {moreOpen && (
+            <TouchableOpacity
+              style={styles.menuOverlay}
+              activeOpacity={1}
+              onPress={() => setMoreOpen(false)}
+            />
+          )}
+          <TouchableOpacity
+            style={[styles.tabItem, styles.moreTabItem, (moreActive) && { backgroundColor: salaryTab.accent }]}
+            onPress={() => setMoreOpen(!moreOpen)}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.tabLabel, moreActive && styles.tabLabelActive]}>
+              More
+            </Text>
+          </TouchableOpacity>
+
+          {moreOpen && (
+            <View style={styles.moreMenu}>
+              <TouchableOpacity
+                style={[styles.moreMenuRow, activeTab === 'salary' && styles.moreMenuItemActive]}
+                onPress={() => switchTab('salary')}
+                activeOpacity={0.7}
+              >
+                <salaryTab.Icon color={activeTab === 'salary' ? C.white : salaryTab.accent} size={16} />
+                <Text style={[styles.moreMenuText, activeTab === 'salary' && styles.moreMenuTextActive]}>
+                  Salary Advance
+                </Text>
+                {activeTab === 'salary' && <CheckIcon color={C.white} />}
+              </TouchableOpacity>
+              <View style={styles.moreMenuDivider} />
+              <TouchableOpacity
+                style={[styles.moreMenuRow, activeTab === 'regularize' && styles.moreMenuItemActive]}
+                onPress={() => switchTab('regularize')}
+                activeOpacity={0.7}
+              >
+                <regularizeTab.Icon color={activeTab === 'regularize' ? C.white : regularizeTab.accent} size={16} />
+                <Text style={[styles.moreMenuText, activeTab === 'regularize' && styles.moreMenuTextActive]}>
+                  Regularize Attendance
+                </Text>
+                {activeTab === 'regularize' && <CheckIcon color={C.white} />}
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
       </View>
+
+      {/* Request totals — identical numbers to the Home dashboard */}
+      <RequestStatsRow counts={requestCounts} />
 
       {/* Content */}
       <KeyboardAvoidingView
@@ -2099,14 +2240,16 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
                     : activeTab === 'late' ? 'Report Late Arrival'
                     : activeTab === 'early' ? 'Request Early Departure'
                     : activeTab === 'wfh' ? 'Request Work From Home'
-                    : 'Request Salary Advance'}
+                    : activeTab === 'salary' ? 'Request Salary Advance'
+                    : 'Regularize Attendance'}
                 </Text>
                 <Text style={styles.formCardSub}>
                   {activeTab === 'leave' ? 'Fill in the details below and submit for manager approval.'
                     : activeTab === 'late' ? 'Log your late arrival with the date and reason.'
                     : activeTab === 'early' ? 'Notify your manager about your early departure.'
                     : activeTab === 'wfh' ? 'Request to work from home for the selected date.'
-                    : 'Request an advance on your salary.'}
+                    : activeTab === 'salary' ? 'Request an advance on your salary.'
+                    : 'Tell us what needs correction and submit for approval.'}
                 </Text>
 
                 {activeTab === 'leave' && <LeaveForm onSubmit={() => switchTab('all')} />}
@@ -2114,6 +2257,7 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
                 {activeTab === 'early' && <EarlyForm onSubmit={() => switchTab('all')} />}
                 {activeTab === 'wfh'   && <WfhForm   onSubmit={() => switchTab('all')} />}
                 {activeTab === 'salary' && <SalaryAdvanceSection hideHeader onSubmit={() => switchTab('all')} />}
+                {activeTab === 'regularize' && <RegularizeForm onSubmit={() => switchTab('all')} />}
               </View>
             </View>
           )}
@@ -2137,7 +2281,8 @@ const RequestScreen = ({ initialTab }: { initialTab?: Tab }) => {
                 (activeTab === 'late'  && r.type === 'Late')  ||
                 (activeTab === 'early' && r.type === 'Early') ||
                 (activeTab === 'wfh'   && r.type === 'WFH')   ||
-                (activeTab === 'salary' && r.type === 'Salary')
+                (activeTab === 'salary' && r.type === 'Salary') ||
+                (activeTab === 'regularize' && r.type === 'Regularize')
               ).slice(0, 2).map((req, idx) => {
                 const s = statusStyle(req.status);
                 const t = typeStyle(req.type);
@@ -2245,6 +2390,68 @@ const styles = StyleSheet.create({
     color: C.midGray,
   },
   tabLabelActive: {
+    color: C.white,
+    fontWeight: '700',
+  },
+  moreTabItem: {
+    flex: 1.2,
+    paddingHorizontal: 4,
+  },
+  moreWrap: {
+    flex: 1,
+    position: 'relative',
+    zIndex: 20,
+    elevation: 8,
+  },
+  menuOverlay: {
+    position: 'absolute',
+    top: -2000,
+    left: -2000,
+    right: -2000,
+    bottom: -2000,
+    zIndex: 1,
+  },
+  moreMenu: {
+    position: 'absolute',
+    top: '100%',
+    right: 0,
+    marginTop: 8,
+    minWidth: 220,
+    backgroundColor: C.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+    paddingVertical: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.12,
+    shadowRadius: 24,
+    elevation: 10,
+    zIndex: 30,
+    overflow: 'hidden',
+  },
+  moreMenuRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  moreMenuItemActive: {
+    backgroundColor: C.blue,
+  },
+  moreMenuDivider: {
+    height: 1,
+    backgroundColor: '#F1F5F9',
+    marginHorizontal: 12,
+  },
+  moreMenuText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.charcoal,
+  },
+  moreMenuTextActive: {
     color: C.white,
     fontWeight: '700',
   },
@@ -2446,34 +2653,6 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
 
-  /* Stats row */
-  statsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
-  },
-  statCard: {
-    flex: 1,
-    backgroundColor: C.white,
-    borderRadius: 14,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#F1F5F9',
-  },
-  statValue: {
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: -0.5,
-  },
-  statLabel: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: C.softGray,
-    letterSpacing: 0.5,
-    marginTop: 2,
-  },
-
   /* List header with filter */
   listHeader: {
     flexDirection: 'row',
@@ -2542,12 +2721,6 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 6,
-  },
-  reqId: {
-    fontSize: 10,
-    fontWeight: '600',
-    color: C.softGray,
-    letterSpacing: 0.5,
   },
   reqSubtype: {
     fontSize: 13,
@@ -2902,7 +3075,6 @@ const dpStyles = StyleSheet.create({
     backgroundColor: C.white,
     borderRadius: 20,
     padding: 20,
-    width: width * 0.88,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.12,
@@ -2946,15 +3118,10 @@ const dpStyles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   cell: {
-    width: `${100 / 7}%` as any,
-    aspectRatio: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   dayCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },

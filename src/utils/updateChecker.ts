@@ -66,3 +66,19 @@ export async function checkForUpdate(): Promise<UpdateResult | null> {
     return null;
   }
 }
+
+export async function shouldShowTrellisConAnnouncement(): Promise<boolean> {
+  try {
+    const cacheBuster = `?t=${Date.now()}`;
+    const response = await fetch(VERSION_URL + cacheBuster);
+    if (!response.ok) return false;
+
+    const json: APIResponse = await response.json();
+    if (json.status !== 'success' || !json.data) return false;
+
+    const notes = json.data.release_notes ?? '';
+    return notes.toLowerCase().includes('trelliscon');
+  } catch {
+    return false;
+  }
+}

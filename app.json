@@ -2,7 +2,7 @@
   "expo": {
     "name": "TrellisCo",
     "slug": "TaskHRMSPro",
-    "version": "4.0.0",
+    "version": "4.6.0",
     "orientation": "portrait",
     "icon": "./app_icon/android/playstore-icon.png",
     "userInterfaceStyle": "light",
@@ -29,11 +29,11 @@
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.trellisco.app",
-      "buildNumber": "12"
+      "buildNumber": "18"
     },
     "android": {
       "package": "com.trellisco.app",
-      "versionCode": 12,
+      "versionCode": 18,
       "adaptiveIcon": {
         "foregroundImage": "./app_icon/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
         "backgroundColor": "#ffffff"
@@ -50,7 +50,8 @@
       "expo-notifications",
       "./plugins/withFirebaseInit",
       "expo-build-properties",
-      "expo-font"
+      "expo-font",
+      ["expo-camera", { "cameraPermission": "TrellisCo uses the camera to scan QR codes for quick sign-in." }]
     ],
     "extra": {
       "eas": {

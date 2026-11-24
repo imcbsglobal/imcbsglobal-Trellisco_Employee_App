@@ -53,11 +53,11 @@ const FAQ_ITEMS: { q: string; a: string }[] = [
   },
   {
     q: 'What if I get "Already checked in" or "Already checked out"?',
-    a: 'You can only punch in and out once per day, so duplicate punches are blocked automatically. If the recorded time looks incorrect, contact HR to fix it.',
+    a: 'You can only punch in and out once per day from the app, so duplicate punches are blocked automatically. If your admin has set the company to Normal punch mode (instead of Hybrid), this one-per-day rule applies for manual punches. If the recorded time looks incorrect, contact HR to fix it.',
   },
   {
     q: 'What if I forgot to punch in or out?',
-    a: 'Submit a "Late / Early" request from the Requests tab to explain your late arrival or early departure. For a missed punch-out, reach out to HR to correct your attendance.',
+    a: 'If you forgot to punch in or out, go to the Requests tab, tap More, and choose Regularize Attendance to submit the correction for approval. You can also submit a "Late / Early" request to explain a late arrival or early departure.',
   },
   {
     q: 'How do I apply for leave?',
@@ -420,7 +420,7 @@ const ProfileScreen = () => {
       </View>
 
       <View style={styles.versionContainer}>
-        <Text style={styles.versionText}>TrellisCo 4.0.0</Text>
+        <Text style={styles.versionText}>TrellisCo 4.6.0</Text>
       </View>
     </Animated.ScrollView>
 

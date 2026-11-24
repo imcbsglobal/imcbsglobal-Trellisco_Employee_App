@@ -6,7 +6,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Path, Rect, Circle } from 'react-native-svg';
+import QRScannerModal, { QRScanResult } from '../components/QRScannerModal';
 import { License } from '../utils/license';
+import { playReactionSound } from '../utils/sounds';
 
 const C = {
   black:    '#0A0A0A',
@@ -42,6 +44,15 @@ const DeviceIcon = () => (
   </Svg>
 );
 
+const QrScanIcon = () => (
+  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+    <Rect x="3" y="3" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Rect x="14" y="3" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Rect x="3" y="14" width="7" height="7" rx="1" stroke={C.blue} strokeWidth="1.8" />
+    <Path d="M14 14h3M17 14v3M14 21h3.5M21 14v3M17.5 21h3.5M14 17.5h3" stroke={C.blue} strokeWidth="1.8" strokeLinecap="round" />
+  </Svg>
+);
+
 const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
   const [licenseKey, setLicenseKey]   = useState('');
   const [userName, setUserName]       = useState('');
@@ -50,6 +61,7 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
   const [error, setError]             = useState<string | null>(null);
   const [successMsg, setSuccessMsg]   = useState<string | null>(null);
   const [initLoading, setInitLoading] = useState(true);
+  const [showLicenseScanner, setShowLicenseScanner] = useState(false);
 
   const licenseRef   = useRef<TextInput>(null);
   const userNameRef  = useRef<TextInput>(null);
@@ -102,6 +114,17 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
     }
   };
 
+  const handleLicenseScanned = (result: QRScanResult) => {
+    const scannedKey = result.licenseKey?.trim();
+    if (!scannedKey) return;
+
+    setLicenseKey(scannedKey);
+    setError(null);
+    setSuccessMsg(null);
+    setShowLicenseScanner(false);
+    playReactionSound();
+  };
+
   if (initLoading) {
     return (
       <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -142,6 +165,19 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
                       returnKeyType="done"
                       onSubmitEditing={handleActivate}
                     />
+                    <TouchableOpacity
+                      style={styles.licenseQrBtn}
+                      onPress={() => {
+                        licenseRef.current?.blur();
+                        setError(null);
+                        setSuccessMsg(null);
+                        setShowLicenseScanner(true);
+                      }}
+                      activeOpacity={0.8}
+                      accessibilityLabel="Scan license key QR code"
+                    >
+                      <QrScanIcon />
+                    </TouchableOpacity>
                   </View>
                 </View>
 
@@ -207,6 +243,13 @@ const LicenseActivationScreen = ({ navigation }: { navigation?: any }) => {
           </Text>
         </View>
       </View>
+
+      <QRScannerModal
+        visible={showLicenseScanner}
+        mode="license"
+        onClose={() => setShowLicenseScanner(false)}
+        onScanned={handleLicenseScanned}
+      />
     </SafeAreaView>
   );
 };
@@ -271,6 +314,17 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: C.charcoal,
     height: 50,
+  },
+  licenseQrBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 8,
+    backgroundColor: C.blueBg,
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
   },
 
   deviceWrap: {

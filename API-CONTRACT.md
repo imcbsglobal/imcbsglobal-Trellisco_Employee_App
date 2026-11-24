@@ -58,10 +58,12 @@ Request body:
 Errors: `current_password[0]`, `new_password[0]`, `error`, `detail`, `message`.
 
 #### `GET /profile/` — Current user profile
-Auth required. Used by `profilescreen.tsx:257`.
+Auth required. Used by `profilescreen.tsx:257`, `homescreen.tsx`, and `fetchOwnUsername()` (`src/utils/attendance.ts`).
 
 Response fields read:
 - `username`, `email`, `role`, `profile_image`, `work_location`
+
+`username` is the authoritative value compared against attendance records' `user_username` (see `filterOwnRecords`); the login response's `username` is not relied upon.
 
 #### `POST /fcm-token/` — Register FCM push token
 Auth required. Used by `notifications.ts:61`.
@@ -89,7 +91,7 @@ Response may be a single object or `{ attendance: [...] }` / array. Fields read:
 Auth required. Used by `homescreen.tsx:73,208`, `requestscreen.tsx:1712`, `calendarscreen.tsx:121,143`.
 Month is 1-indexed in the query string (app adds `+1` to JS month).
 
-Response: array or `{ results | attendance: [...] }`. Records filtered via `filterOwnRecords`. Fields read: `date`, `status`, `has_checked_in`, `has_checked_out`, `check_in_*`, `check_out_*`, `user_username`.
+Response: array or `{ results | attendance: [...] }`. Records filtered via `filterOwnRecords(list, ownUsername)` where `ownUsername` comes from `fetchOwnUsername()` (`GET /profile/`). Fields read: `date`, `status`, `has_checked_in`, `has_checked_out`, `check_in_*`, `check_out_*`, `user_username`.
 
 #### `POST /attendance/check-in/` — Punch in
 Auth required. Used by `homescreen.tsx:855`.
@@ -157,7 +159,7 @@ All five request types share the same API shape and **same unwrap logic** (array
 
 **Leave** (`requestscreen.tsx:49`):
 ```json
-{ "leave_type": "string", "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD", "reason": "string", "duration_type": "string (optional)" }
+{ "leave_type": "string", "leave_type_obj": "number (id from /master/leave-types/active/)", "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD", "reason": "string", "duration_type": "string (optional)" }
 ```
 
 **Late arrival** (`:74`):
@@ -194,7 +196,7 @@ subtype, status, from, to, days, reason, appliedOn, approvedBy
 ```
 
 Fields read from raw records:
-- Leave: `leave_type_display` / `leave_type`, `start_date`, `end_date`, `total_days` / `days_count`, `status`
+- Leave: `leave_type_display` / `leave_type`, `leave_type_obj`, `leave_type_payment_status` (`"paid"` / `"unpaid"`, set per leave type by admin), `start_date`, `end_date`, `total_days` / `days_count`, `status` (lowercase, e.g. `"approved"`)
 - Late: `late_request_status` / `status`, `late_request_reason` / `reason`, `late_approved_by_name`
 - Early: `early_departure_status` / `status`
 - WFH: `status`

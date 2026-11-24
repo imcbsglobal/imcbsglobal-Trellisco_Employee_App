@@ -103,7 +103,7 @@ See [`API-CONTRACT.md`](./API-CONTRACT.md) for the full client-side contract. Su
 ## 9. Common gotchas
 
 - **Dormant feature:** `AttendanceCalendarModal` (exported from `requestscreen.tsx`, rendered in `homescreen.tsx`) is never opened by any trigger.
-- **`filterOwnRecords`:** `homescreen.tsx` scopes attendance/requests to the current user; `requestscreen.tsx` list fetching does not.
+- **`filterOwnRecords`:** scopes attendance to the current user. The username is resolved from `GET /profile/` via `fetchOwnUsername()` and passed into the filter (the login `username` is unreliable for admin roles); returns `[]` when identity is unknown. `homescreen.tsx`, `calendarscreen.tsx` and the `AttendanceCalendarModal` in `requestscreen.tsx` use it; `requestscreen.tsx` request-list fetching does not.
 - **Offline queue:** `src/utils/offlineQueue.ts` exists but is not wired into screens.
 - **`src/utils/api.ts`** (typed fetch wrapper) is imported by no screen; screens use `fetchWithAuth` directly.
 - **Loop screen** is mock-only; don't expect live data there.
