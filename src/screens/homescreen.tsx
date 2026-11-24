@@ -40,6 +40,7 @@ import { License } from '../utils/license';
 import { shouldShowIndependenceDayPopup } from '../utils/independenceDay';
 import { shouldShowOnamExperience } from '../utils/onam';
 import { fetchSettings, AttendanceSettings } from '../utils/settings';
+import { fetchCompanySettings, resolveCompanyLogo } from '../utils/companySettings';
 import { shouldShowTrellisConAnnouncement } from '../utils/updateChecker';
 import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
@@ -402,6 +403,14 @@ const getUser = () => {
   return { name: displayName, role: u?.role ?? '', initials };
 };
 
+const getCompanyNameFontSize = (name: string): number => {
+  const length = name.trim().length;
+  if (length <= 14) return 18;
+  if (length <= 20) return 16;
+  if (length <= 28) return 14;
+  return 12;
+};
+
 const C = {
   black: '#0F172A',
   charcoal: '#1E293B',
@@ -683,7 +692,9 @@ const HomeScreen = () => {
   const [showHolidayPopup, setShowHolidayPopup] = useState(false);
   const [settings, setSettings] = useState<AttendanceSettings | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [profileImage, setProfileImage] = useState<string | null>(null);
+  const [companyName, setCompanyName] = useState('TrellisCo');
+  const [companyLogo, setCompanyLogo] = useState<string | null>(null);
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const bannerRef = useRef<FlatList>(null);
   const bannerIndexRef = useRef(0);
   const holidayListRef = useRef<Holiday[]>([]);
@@ -711,7 +722,7 @@ const HomeScreen = () => {
   const currentYear = now.getFullYear();
   const monthDates = getMonthDates(currentYear, currentMonth);
 
-  const fetchProfileImage = useCallback(async () => {
+  const fetchOwnIdentity = useCallback(async () => {
     try {
       const loginUsername = Auth.getUser()?.username;
       if (loginUsername && String(loginUsername).trim()) {
@@ -724,20 +735,13 @@ const HomeScreen = () => {
       }
       const json = await res.json().catch(() => null);
       ownEmailRef.current = normaliseEmail(json?.email);
-      const raw: string | null = json?.employee_profile_image ?? json?.profile_image ?? null;
-      if (!raw || typeof raw !== 'string') { setProfileImage(null); return; }
-      setProfileImage(
-        raw.startsWith('http')
-          ? raw
-          : `https://trellisco.in${raw.startsWith('/') ? '' : '/'}${raw}`
-      );
     } catch {
       ownEmailRef.current = null;
     }
   }, []);
 
   const refreshData = useCallback(async () => {
-    await fetchProfileImage();
+    await fetchOwnIdentity();
     const own = ownUsernameRef.current;
     const todayKey = new Date().toISOString().slice(0, 10);
     const apiData = await fetchTodayAttendance(own);
@@ -757,14 +761,19 @@ const HomeScreen = () => {
       } catch {}
     }
 
-    const [breakStatus, breaks, monthAtt, holidaysResult, announcements, shifts] = await Promise.all([
+    const [breakStatus, breaks, monthAtt, holidaysResult, announcements, shifts, company] = await Promise.all([
       fetchBreakStatus(own),
       fetchBreaksToday(own),
       fetchMonthAttendance(currentYear, currentMonth, own),
       fetchUpcomingHolidays(),
       fetchAnnouncements(),
       fetchTodayShiftAssignments(ownEmailRef.current),
+      fetchCompanySettings(),
     ]);
+
+    if (typeof company?.name === 'string' && company.name.trim()) setCompanyName(company.name.trim());
+    setCompanyLogo(resolveCompanyLogo(company?.logo));
+    setLogoLoadFailed(false);
 
     setOnBreak(breakStatus || breaks.some(b => !b.break_end));
     setBreaksToday(breaks);
@@ -788,7 +797,7 @@ const HomeScreen = () => {
       onamShownThisSession = true;
       setShowOnamExperience(true);
     }
-  }, [fetchProfileImage]);
+  }, [fetchOwnIdentity]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -1246,22 +1255,17 @@ const HomeScreen = () => {
           {/* ── Header ── */}
           <View style={styles.header}>
             <View style={styles.headerLeft}>
-              <View style={styles.avatarWrap}>
-                <View style={styles.avatar}>
-                  {profileImage ? (
-                    <Image source={{ uri: profileImage }} style={styles.avatarImage} />
-                  ) : (
-                    <Text style={styles.avatarText}>{user.initials}</Text>
-                  )}
-                </View>
-                <View style={styles.onlineDot} />
+              <View style={styles.brandLogoWrap}>
+                <Image
+                  source={companyLogo && !logoLoadFailed ? { uri: companyLogo } : require('../../assets/trelogin.png')}
+                  style={styles.brandLogo}
+                  resizeMode="contain"
+                  onError={() => setLogoLoadFailed(true)}
+                />
               </View>
-              <View>
-                <Text style={styles.userName} numberOfLines={1}>{user.name}</Text>
-                <Text style={styles.userMeta}>
-                  {user.role ? `Full-Time ${user.role}` : 'Employee'}
-                </Text>
-              </View>
+              <Text style={[styles.companyName, { fontSize: getCompanyNameFontSize(companyName) }]} numberOfLines={1}>
+                {companyName}
+              </Text>
             </View>
             <View style={styles.headerRight}>
               <TouchableOpacity onPress={handleLogout} style={styles.logoutBtn} activeOpacity={0.7}>
@@ -2166,24 +2170,18 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
-  avatarWrap: { position: 'relative' },
-  avatar: {
-    width: 52, height: 52, borderRadius: 26,
+  brandLogoWrap: {
+    width: 52, height: 52, borderRadius: 12,
     backgroundColor: C.white,
     alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderWidth: 1, borderColor: '#E2E8F0',
+    overflow: 'hidden',
   },
-  avatarText: { fontSize: 20, fontWeight: '700', color: C.charcoal },
-  avatarImage: { width: '100%', height: '100%', borderRadius: 26 },
-  onlineDot: {
-    position: 'absolute', bottom: 0, right: 0,
-    width: 12, height: 12, borderRadius: 6,
-    backgroundColor: C.green,
-    borderWidth: 2, borderColor: '#fff',
+  brandLogo: { width: '100%', height: '100%' },
+  companyName: {
+    fontWeight: '800', color: C.charcoal, letterSpacing: -0.3,
+    flexShrink: 1, maxWidth: width * 0.55,
   },
-  userName: { fontSize: 16, fontWeight: '700', color: C.charcoal, letterSpacing: -0.3, maxWidth: width * 0.5 },
-  userMeta: { fontSize: 11, color: C.softGray, marginTop: 1 },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   logoutBtn: {
     width: 40, height: 40, borderRadius: 12,
