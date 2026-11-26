@@ -436,7 +436,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
             <Text style={styles.footerText}>
               © 2026 TrellisCo. All rights reserved.
             </Text>
-            <Text style={styles.footerText}>v4.6.0</Text>
+            <Text style={styles.footerText}>v4.7.0</Text>
           </View>
         </View>
 

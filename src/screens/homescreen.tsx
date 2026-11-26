@@ -13,7 +13,6 @@ import {
   Animated,
   Dimensions,
   Platform,
-  Alert,
   ActivityIndicator,
   FlatList,
   Modal,
@@ -32,6 +31,7 @@ import OnboardingTour from './onboardingTour';
 import IndependenceDayModal from '../components/IndependenceDayModal';
 import OnamExperience from '../components/OnamExperience';
 import TrellisConSheet from '../components/TrellisConSheet';
+import LogoutConfirmModal from '../components/LogoutConfirmModal';
 import { Auth, fetchWithAuth } from '../utils/auth';
 import { filterOwnRecords, fetchAttendanceForDate, fetchMonthlyAttendanceMap } from '../utils/attendance';
 import { fetchAllRequests, countByStatus, RequestCounts } from '../utils/requestStats';
@@ -695,6 +695,9 @@ const HomeScreen = () => {
   const [companyName, setCompanyName] = useState('TrellisCo');
   const [companyLogo, setCompanyLogo] = useState<string | null>(null);
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+  const [homeReady, setHomeReady] = useState(false);
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bannerRef = useRef<FlatList>(null);
   const bannerIndexRef = useRef(0);
   const holidayListRef = useRef<Holiday[]>([]);
@@ -777,7 +780,7 @@ const HomeScreen = () => {
 
     setOnBreak(breakStatus || breaks.some(b => !b.break_end));
     setBreaksToday(breaks);
-    fetchAllRequests().then(countByStatus).then(setRequestCounts).catch(() => {});
+    await fetchAllRequests().then(countByStatus).then(setRequestCounts).catch(() => {});
     setMonthStats(monthAtt);
     setTodayShiftAssignments(shifts);
     setUpcomingHolidays(holidaysResult.upcoming);
@@ -806,6 +809,26 @@ const HomeScreen = () => {
   }, [refreshData]);
 
   useEffect(() => {
+    let cancelled = false;
+    let revealed = false;
+
+    const clearRevealTimer = () => {
+      if (revealTimerRef.current) {
+        clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
+
+    const revealHome = () => {
+      if (cancelled || revealed) return;
+      revealed = true;
+      clearRevealTimer();
+      setHomeReady(true);
+      if (findTodayHoliday(holidayListRef.current)) {
+        showHolidayPopupFn();
+      }
+    };
+
     Animated.parallel([
       Animated.timing(fadeAnim, { toValue: 1, duration: 500, useNativeDriver: true }),
       Animated.timing(slideAnim, { toValue: 0, duration: 480, useNativeDriver: true }),
@@ -815,11 +838,8 @@ const HomeScreen = () => {
       if (val !== 'true') setShowTour(true);
     });
 
-    refreshData().then(() => {
-      if (findTodayHoliday(holidayListRef.current)) {
-        showHolidayPopupFn();
-      }
-    });
+    revealTimerRef.current = setTimeout(revealHome, 8000);
+    refreshData().then(revealHome, revealHome);
 
     shouldShowTrellisConAnnouncement().then(setTrellisConActive);
 
@@ -836,7 +856,11 @@ const HomeScreen = () => {
       bannerIndexRef.current = next;
       setBannerIndex(next);
     }, 4000);
-    return () => clearInterval(autoSlide);
+    return () => {
+      cancelled = true;
+      clearRevealTimer();
+      clearInterval(autoSlide);
+    };
   }, [refreshData]);
 
   useEffect(() => {
@@ -1174,13 +1198,13 @@ const HomeScreen = () => {
   };
 
   const handleLogout = () => {
-    Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign Out', style: 'destructive', onPress: () => {
-        Auth.clear();
-        navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-      }},
-    ]);
+    setShowLogoutModal(true);
+  };
+
+  const confirmLogout = () => {
+    setShowLogoutModal(false);
+    Auth.clear();
+    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
   };
 
   const user = getUser();
@@ -1230,6 +1254,21 @@ const HomeScreen = () => {
     { key: 'loop',     label: 'Loop',      Icon: LoopIcon },
     { key: 'profile',  label: 'Profile',   Icon: ProfileIcon },
   ] as const;
+
+  if (!homeReady) {
+    return (
+      <SafeAreaView style={styles.loadingSafe} edges={['top', 'bottom']}>
+        <StatusBar barStyle="dark-content" backgroundColor={C.offWhite} />
+        <View style={styles.loadingContainer}>
+          <Image
+            source={require('../../assets/trellisco_linear_logo.png')}
+            style={styles.loadingLogo}
+            resizeMode="contain"
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -1579,13 +1618,13 @@ const HomeScreen = () => {
 
             <View style={styles.progressRow}>
               {[
-                { label: 'Present', value: monthStats.present, color: C.green, bg: '#D1FAE5' },
-                { label: 'Half Day', value: monthStats.half, color: C.blue, bg: '#EFF6FF' },
-                { label: 'Leave', value: monthStats.leave, color: C.orange, bg: '#FEF3C7' },
+                { label: 'Present', value: monthStats.present, color: C.green },
+                { label: 'Half Day', value: monthStats.half, color: C.blue },
+                { label: 'Leave', value: monthStats.leave, color: C.orange },
               ].map((s, i) => (
                 <View key={i} style={styles.progressItem}>
-                  <Text style={[styles.progressValue, { color: s.color }]}>{s.value}</Text>
-                  <View style={[styles.progressLabelRow, { backgroundColor: s.bg }]}>
+                  <Text style={styles.progressValue}>{s.value}</Text>
+                  <View style={styles.progressLabelRow}>
                     <View style={[styles.progressDot, { backgroundColor: s.color }]} />
                     <Text style={styles.progressLabel}>{s.label}</Text>
                   </View>
@@ -2151,12 +2190,20 @@ const HomeScreen = () => {
           ))}
         </View>
       )}
+      <LogoutConfirmModal
+        visible={showLogoutModal}
+        onCancel={() => setShowLogoutModal(false)}
+        onConfirm={confirmLogout}
+      />
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.offWhite },
+  loadingSafe: { flex: 1, backgroundColor: C.offWhite },
+  loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  loadingLogo: { width: 140, height: 140 },
   scroll: { flex: 1, backgroundColor: C.offWhite },
   scrollContent: { paddingTop: 4, paddingBottom: 16 },
 
@@ -2468,6 +2515,7 @@ const styles = StyleSheet.create({
   progressValue: {
     fontSize: 22,
     fontWeight: '800',
+    color: '#000',
   },
   progressLabelRow: {
     flexDirection: 'row',

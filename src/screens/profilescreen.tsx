@@ -21,6 +21,7 @@ import { License } from '../utils/license';
 import { useNavigation } from '@react-navigation/native';
 import Skeleton from '../components/Skeleton';
 import ErrorState from '../components/ErrorState';
+import LogoutConfirmModal from '../components/LogoutConfirmModal';
 
 
 const C = {
@@ -78,7 +79,7 @@ const WHATS_NEW: string[] = [
   'New profile screen with a cleaner header and quick account actions.',
   'Faster loading and smoother animations across the app.',
   'Minor bug fixes and performance improvements.',
-  'Easy punch actions: quick check-in, check-out, and break controls from the Home dashboard.',
+  'Company branding on the Home screen with your organization logo and name.',
 ];
 
 const LockIcon = ({ color, size = 14 }: { color: string; size?: number }) => (
@@ -420,7 +421,13 @@ const ProfileScreen = () => {
       </View>
 
       <View style={styles.versionContainer}>
-        <Text style={styles.versionText}>TrellisCo 4.6.0</Text>
+        <Image
+          source={require('../../assets/trellisco_linear_logo.png')}
+          style={styles.versionLogo}
+          resizeMode="contain"
+        />
+        <Text style={styles.versionText}>4.7.0</Text>
+        <Text style={styles.poweredByText}>Powered by trelliscoERP</Text>
       </View>
     </Animated.ScrollView>
 
@@ -554,36 +561,11 @@ const ProfileScreen = () => {
         </View>
       </Modal>
 
-      {/* ── Logout Confirmation Modal ── */}
-      <Modal transparent visible={showLogoutModal} animationType="fade" onRequestClose={() => setShowLogoutModal(false)}>
-        <View style={styles.loOverlay}>
-          <TouchableOpacity style={styles.pwOverlayTouch} activeOpacity={1} onPress={() => setShowLogoutModal(false)} />
-          <View style={styles.loSheet}>
-            <TouchableOpacity style={styles.loCloseBtn} onPress={() => setShowLogoutModal(false)} activeOpacity={0.7} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <CloseIcon color={C.midGray} />
-            </TouchableOpacity>
-            <View style={styles.loHandle} />
-            <Image source={require('../../assets/logout.png')} style={styles.loImage} resizeMode="contain" />
-            <Text style={styles.loTitle}>Sign Out?</Text>
-            <Text style={styles.loMessage}>Are you sure you want to sign out of your account?</Text>
-            <TouchableOpacity
-              style={styles.loCancelBtn}
-              onPress={() => setShowLogoutModal(false)}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.loCancelText}>Stay Logged In</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.loConfirmBtn}
-              onPress={confirmLogout}
-              activeOpacity={0.8}
-            >
-              <SignOutIcon color="#fff" size={16} />
-              <Text style={styles.loConfirmText}>Sign Out</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      <LogoutConfirmModal
+        visible={showLogoutModal}
+        onCancel={() => setShowLogoutModal(false)}
+        onConfirm={confirmLogout}
+      />
 
       {/* ── Remove License Confirmation Modal ── */}
       <Modal transparent visible={showRemoveLicenseModal} animationType="fade" onRequestClose={() => setShowRemoveLicenseModal(false)}>
@@ -947,10 +929,21 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingBottom: 12,
   },
+  versionLogo: {
+    width: 88,
+    height: 88,
+    marginBottom: 6,
+  },
   versionText: {
     fontSize: 11,
     fontWeight: '400',
     color: C.softGray,
+  },
+  poweredByText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: C.softGray,
+    marginTop: 2,
   },
   pwBannerError: {
     backgroundColor: '#FEF2F2',
@@ -1009,11 +1002,6 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: C.mist,
     marginBottom: 12,
-  },
-  loImage: {
-    width: 280,
-    height: 280,
-    marginVertical: 4,
   },
   rlImage: {
     width: 220,
