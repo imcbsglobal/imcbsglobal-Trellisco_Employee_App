@@ -4,6 +4,12 @@ All notable changes to **TrellisCo (TaskHRMSPro)**.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versions are semver; app version is maintained in `package.json` / `app.json`.
 
+## [4.8.0] — 2026-11
+
+### Changed
+- Bumped app version to 4.8.0 with increased build numbers (Android versionCode 20, iOS buildNumber 20).
+- Added a branded startup loader with a breathing logo and rotating italic HRMS greetings for Expo Go and built apps.
+
 ## [4.7.0] — 2026-11
 
 ### Changed

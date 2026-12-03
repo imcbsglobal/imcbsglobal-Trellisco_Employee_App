@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import LoginScreen from './src/screens/login';
@@ -11,6 +12,7 @@ import { License } from './src/utils/license';
 import { checkForUpdate, UpdateResult } from './src/utils/updateChecker';
 import OfflineBanner from './src/components/OfflineBanner';
 import UpdateModal from './src/components/UpdateModal';
+import BrandLoader from './src/components/BrandLoader';
 
 type Route = 'LicenseActivation' | 'Login' | 'Home' | 'LicensesList';
 
@@ -21,20 +23,30 @@ export default function App() {
   const [initialRoute, setInitialRoute] = useState<Route>('LicenseActivation');
   const [showUpdate, setShowUpdate]     = useState(false);
   const [updateData, setUpdateData]     = useState<UpdateResult | null>(null);
+  const splashHiddenRef = useRef(false);
+
+  const hideSplash = useCallback(() => {
+    if (splashHiddenRef.current) return;
+    splashHiddenRef.current = true;
+    requestAnimationFrame(() => {
+      SplashScreen.hideAsync().catch(() => {});
+    });
+  }, []);
 
   useEffect(() => {
+    const fallbackTimer = setTimeout(hideSplash, 10000);
+
     Promise.all([
       Auth.restore(),
       License.restore(),
     ]).then(() => {
-      if (!License.isActivated()) {
-        setInitialRoute('LicenseActivation');
-      } else if (!Auth.isLoggedIn()) {
-        setInitialRoute('Login');
-      } else {
-        setInitialRoute('Home');
+      let route: Route = 'LicenseActivation';
+      if (License.isActivated()) {
+        route = Auth.isLoggedIn() ? 'Home' : 'Login';
       }
+      setInitialRoute(route);
       setReady(true);
+      hideSplash();
 
       checkForUpdate().then((result) => {
         if (result?.updateAvailable) {
@@ -42,10 +54,16 @@ export default function App() {
           setShowUpdate(true);
         }
       });
+    }).catch(() => {
+      setInitialRoute('LicenseActivation');
+      setReady(true);
+      hideSplash();
     });
-  }, []);
 
-  if (!ready) return null;
+    return () => clearTimeout(fallbackTimer);
+  }, [hideSplash]);
+
+  if (!ready) return <BrandLoader />;
 
   return (
     <View style={{ flex: 1 }}>

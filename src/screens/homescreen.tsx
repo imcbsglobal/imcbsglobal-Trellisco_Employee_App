@@ -32,6 +32,7 @@ import IndependenceDayModal from '../components/IndependenceDayModal';
 import OnamExperience from '../components/OnamExperience';
 import TrellisConSheet from '../components/TrellisConSheet';
 import LogoutConfirmModal from '../components/LogoutConfirmModal';
+import BrandLoader from '../components/BrandLoader';
 import { Auth, fetchWithAuth } from '../utils/auth';
 import { filterOwnRecords, fetchAttendanceForDate, fetchMonthlyAttendanceMap } from '../utils/attendance';
 import { fetchAllRequests, countByStatus, RequestCounts } from '../utils/requestStats';
@@ -1256,18 +1257,7 @@ const HomeScreen = () => {
   ] as const;
 
   if (!homeReady) {
-    return (
-      <SafeAreaView style={styles.loadingSafe} edges={['top', 'bottom']}>
-        <StatusBar barStyle="dark-content" backgroundColor={C.offWhite} />
-        <View style={styles.loadingContainer}>
-          <Image
-            source={require('../../assets/trellisco_linear_logo.png')}
-            style={styles.loadingLogo}
-            resizeMode="contain"
-          />
-        </View>
-      </SafeAreaView>
-    );
+    return <BrandLoader />;
   }
 
   return (
@@ -2201,9 +2191,6 @@ const HomeScreen = () => {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: C.offWhite },
-  loadingSafe: { flex: 1, backgroundColor: C.offWhite },
-  loadingContainer: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  loadingLogo: { width: 140, height: 140 },
   scroll: { flex: 1, backgroundColor: C.offWhite },
   scrollContent: { paddingTop: 4, paddingBottom: 16 },
 

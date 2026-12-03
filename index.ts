@@ -1,3 +1,4 @@
+import './src/utils/splashGate';
 import { createElement } from 'react';
 import { registerRootComponent } from 'expo';
 
