@@ -19,8 +19,9 @@ import {
   AppState,
   RefreshControl,
   Easing,
+  useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Path, Circle, Rect, Defs, LinearGradient as SvgGradient, Stop, G } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import RequestScreen, { AttendanceCalendarModal } from './requestscreen';
@@ -270,6 +271,31 @@ type BreakRecord = {
 };
 
 type Announcement = { title: string; content: string };
+
+function CollapsibleHeroText({ text, onExpand }: { text: string; onExpand: () => void }) {
+  const [lineCount, setLineCount] = useState<number | null>(null);
+  const isOverflow = lineCount !== null && lineCount > 2;
+  return (
+    <View>
+      <Text
+        style={[styles.heroSubtext, styles.heroSubtextMeasure]}
+        onTextLayout={(e) => {
+          const n = e.nativeEvent.lines.length;
+          if (n !== lineCount) setLineCount(n);
+        }}
+        pointerEvents="none"
+      >
+        {text}
+      </Text>
+      <Text style={styles.heroSubtext} numberOfLines={2}>{text}</Text>
+      {isOverflow && (
+        <TouchableOpacity onPress={onExpand} activeOpacity={0.7} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+          <Text style={styles.heroViewMoreText}>View more</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
 
 type Holiday = {
   date: string;
@@ -653,6 +679,11 @@ const REQUEST_CARD_BG = ['#f5f6ff', '#f0f9f4', '#fff8f0', '#fff1f1'];
 // ── Home Screen ──────────────────────────────────────────────
 const HomeScreen = () => {
   const navigation = useNavigation<any>();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const announceSheetWidth = Math.min(winWidth, 560);
+  const announceSheetMaxHeight = winHeight * 0.8;
+  const announceCloseSize = winWidth < 360 ? 28 : 34;
   const [activeTab, setActiveTab] = useState<'home' | 'calendar' | 'request' | 'loop' | 'profile'>('home');
   const [punchedIn, setPunchedIn] = useState(false);
   const [punchInTime, setPunchInTime] = useState<string | null>(null);
@@ -678,6 +709,7 @@ const HomeScreen = () => {
   const [monthStats, setMonthStats] = useState<MonthAttendanceStats>({ present: 0, half: 0, leave: 0, absent: 0, totalDays: 0, weekdays: 0 });
   const [todayShiftAssignments, setTodayShiftAssignments] = useState<TodayShiftAssignment[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [selectedAnnouncement, setSelectedAnnouncement] = useState<{ title: string; content: string } | null>(null);
   const [upcomingHolidays, setUpcomingHolidays] = useState<Holiday[]>([]);
   const [allHolidays, setAllHolidays] = useState<Holiday[]>([]);
   const [showIndependenceModal, setShowIndependenceModal] = useState(false);
@@ -1308,10 +1340,10 @@ const HomeScreen = () => {
             <FlatList
               ref={bannerRef}
               data={(() => {
-                const slides: { greeting: string; subtext: string; isTrellisCon?: boolean }[] = [
+                const slides: { greeting: string; subtext: string; isTrellisCon?: boolean; isAnnouncement?: boolean }[] = [
                   { greeting: `Hello ${user.name.split(' ')[0]}`, subtext: getMotivation() },
                 ];
-                announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content }));
+                announcements.forEach(a => slides.push({ greeting: a.title, subtext: a.content, isAnnouncement: true }));
                 if (trellisConActive) {
                   slides.push({
                     greeting: 'Happening TrellisCon 2026',
@@ -1359,7 +1391,14 @@ const HomeScreen = () => {
                   >
                     <View style={styles.heroContent}>
                       <Text style={styles.heroGreeting}>{item.greeting}</Text>
-                      <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                      {item.isAnnouncement ? (
+                        <CollapsibleHeroText
+                          text={item.subtext}
+                          onExpand={() => setSelectedAnnouncement({ title: item.greeting, content: item.subtext })}
+                        />
+                      ) : (
+                        <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                      )}
                     </View>
                     <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
                   </LinearGradient>
@@ -1367,7 +1406,14 @@ const HomeScreen = () => {
                   <View style={styles.heroBanner}>
                     <View style={styles.heroContent}>
                       <Text style={styles.heroGreeting}>{item.greeting}</Text>
-                      <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                      {item.isAnnouncement ? (
+                        <CollapsibleHeroText
+                          text={item.subtext}
+                          onExpand={() => setSelectedAnnouncement({ title: item.greeting, content: item.subtext })}
+                        />
+                      ) : (
+                        <Text style={styles.heroSubtext} numberOfLines={2}>{item.subtext}</Text>
+                      )}
                     </View>
                     <Image source={require('../../assets/pers.png')} style={styles.heroImage} />
                   </View>
@@ -1745,6 +1791,44 @@ const HomeScreen = () => {
           })}
         </View>
       </View>
+
+      {/* ── Announcement Detail Modal ── */}
+      <Modal transparent visible={!!selectedAnnouncement} animationType="slide" onRequestClose={() => setSelectedAnnouncement(null)}>
+        <View style={styles.hmOverlay}>
+          <TouchableOpacity style={styles.hmOverlayTouch} activeOpacity={1} onPress={() => setSelectedAnnouncement(null)} />
+          <View style={[styles.amSheet, { width: announceSheetWidth, maxHeight: announceSheetMaxHeight, paddingBottom: Math.max(insets.bottom, 16) }]}>
+            <View style={styles.hmHandle} />
+            <View style={styles.hmHeader}>
+              <View style={styles.hmHeaderLeft}>
+                <View style={styles.hmIconWrap}>
+                  <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
+                    <Path d="M3 11l18-5v12L3 14v-3z" stroke="#5D6ECC" strokeWidth="1.8" strokeLinejoin="round" />
+                    <Path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" stroke="#5D6ECC" strokeWidth="1.8" strokeLinecap="round" />
+                  </Svg>
+                </View>
+                <View style={styles.amHeaderText}>
+                  <Text style={styles.hmTitle} numberOfLines={2}>{selectedAnnouncement?.title || 'Announcement'}</Text>
+                  <Text style={styles.hmSubtitle}>Announcement</Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={[styles.amCloseBtn, { width: announceCloseSize, height: announceCloseSize, borderRadius: announceCloseSize / 2 }]}
+                onPress={() => setSelectedAnnouncement(null)}
+                activeOpacity={0.7}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Svg width={announceCloseSize * 0.5} height={announceCloseSize * 0.5} viewBox="0 0 24 24" fill="none">
+                  <Path d="M18 6L6 18M6 6l12 12" stroke={C.midGray} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+                </Svg>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.hmDivider} />
+            <ScrollView style={styles.amScroll} contentContainerStyle={styles.amScrollContent} showsVerticalScrollIndicator={false}>
+              <Text style={styles.amText}>{selectedAnnouncement?.content}</Text>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* ── Upcoming Holidays Modal ── */}
       <Modal transparent visible={showHolidayModal} animationType="slide" onRequestClose={() => setShowHolidayModal(false)}>
@@ -2255,6 +2339,8 @@ const styles = StyleSheet.create({
   heroContent: { flex: 1 },
   heroGreeting: { fontSize: 16, fontWeight: '700', color: C.charcoal },
   heroSubtext: { fontSize: 13, color: C.midGray, marginTop: 4 },
+  heroSubtextMeasure: { position: 'absolute', left: 0, right: 0, top: 0, opacity: 0, marginTop: 0 },
+  heroViewMoreText: { fontSize: 12, fontWeight: '700', color: C.blue, marginTop: 4 },
   heroGreetingLight: { fontSize: 13, fontWeight: '700', color: '#fff' },
   heroSubtextLight: { fontSize: 11, color: 'rgba(255,255,255,0.85)', marginTop: 3 },
   heroKnowMoreBtn: {
@@ -2671,6 +2757,7 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
   },
   hmHeaderLeft: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -2705,6 +2792,38 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: C.midGray,
     marginTop: 1,
+  },
+  amSheet: {
+    alignSelf: 'center',
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.1,
+    shadowRadius: 12,
+    elevation: 20,
+  },
+  amHeaderText: {
+    flex: 1,
+  },
+  amCloseBtn: {
+    marginLeft: 12,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  amScroll: {
+    flexShrink: 1,
+  },
+  amScrollContent: {
+    paddingVertical: 16,
+  },
+  amText: {
+    fontSize: 14,
+    lineHeight: 22,
+    color: C.charcoal,
   },
   hmEmpty: {
     alignItems: 'center',

@@ -2,7 +2,7 @@
   "expo": {
     "name": "TrellisCo",
     "slug": "TaskHRMSPro",
-    "version": "4.8.0",
+    "version": "4.9.0",
     "orientation": "portrait",
     "icon": "./app_icon/android/playstore-icon.png",
     "userInterfaceStyle": "light",
@@ -29,11 +29,11 @@
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.trellisco.app",
-      "buildNumber": "20"
+      "buildNumber": "21"
     },
     "android": {
       "package": "com.trellisco.app",
-      "versionCode": 20,
+      "versionCode": 21,
       "adaptiveIcon": {
         "foregroundImage": "./app_icon/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
         "backgroundColor": "#ffffff"

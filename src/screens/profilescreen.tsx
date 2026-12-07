@@ -18,6 +18,7 @@ import {
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import { Auth, fetchWithAuth } from '../utils/auth';
 import { License } from '../utils/license';
+import { PushNotifications } from '../utils/notifications';
 import { useNavigation } from '@react-navigation/native';
 import Skeleton from '../components/Skeleton';
 import ErrorState from '../components/ErrorState';
@@ -172,6 +173,9 @@ const ProfileScreen = () => {
   const [pwError, setPwError] = useState<string | null>(null);
   const [pwSuccess, setPwSuccess] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
+  const [openDevToken, setOpenDevToken] = useState(false);
+  const [devToken, setDevToken] = useState<string | null>(null);
+  const [devTokenLoading, setDevTokenLoading] = useState(false);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showRemoveLicenseModal, setShowRemoveLicenseModal] = useState(false);
@@ -285,6 +289,28 @@ const ProfileScreen = () => {
     await fetchProfile();
     setRefreshing(false);
   }, [fetchProfile]);
+
+  const toggleDevToken = useCallback(async () => {
+    if (openDevToken) {
+      setOpenDevToken(false);
+      return;
+    }
+    setOpenDevToken(true);
+    if (devToken) return;
+    setDevTokenLoading(true);
+    try {
+      const deviceId = License.getDeviceId();
+      let token = deviceId ? await PushNotifications.getStoredToken(deviceId) : null;
+      if (!token && deviceId) {
+        token = await PushNotifications.register(deviceId);
+      }
+      setDevToken(token);
+    } catch {
+      setDevToken(null);
+    } finally {
+      setDevTokenLoading(false);
+    }
+  }, [openDevToken, devToken]);
 
   useEffect(() => {
     fetchProfile();
@@ -420,13 +446,44 @@ const ProfileScreen = () => {
         })}
       </View>
 
+      {/* ── Developer Token ── */}
+      <View style={styles.card}>
+        <TouchableOpacity
+          style={styles.faqItem}
+          onPress={toggleDevToken}
+          activeOpacity={0.6}
+        >
+          <View style={styles.devTokenHeaderText}>
+            <Text style={[styles.faqQuestion, openDevToken && { color: C.blue }]}>Developer Token</Text>
+            <Text style={styles.devTokenSub}>Device push token sent to the server</Text>
+          </View>
+          <ChevronIcon color={openDevToken ? C.blue : C.softGray} open={openDevToken} />
+        </TouchableOpacity>
+        {openDevToken && (
+          <View style={styles.faqAnswerWrap}>
+            {devTokenLoading ? (
+              <ActivityIndicator color={C.blue} size="small" />
+            ) : devToken ? (
+              <TouchableOpacity
+                onPress={() => PushNotifications.copyToClipboard(devToken)}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.devTokenValue} selectable>{devToken}</Text>
+              </TouchableOpacity>
+            ) : (
+              <Text style={styles.faqAnswer}>No push token available for this device yet.</Text>
+            )}
+          </View>
+        )}
+      </View>
+
       <View style={styles.versionContainer}>
         <Image
           source={require('../../assets/trellisco_linear_logo.png')}
           style={styles.versionLogo}
           resizeMode="contain"
         />
-        <Text style={styles.versionText}>4.8.0</Text>
+        <Text style={styles.versionText}>4.9.0</Text>
         <Text style={styles.poweredByText}>Powered by trelliscoERP</Text>
       </View>
     </Animated.ScrollView>
@@ -768,6 +825,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 19,
     color: C.midGray,
+  },
+
+  // ── Developer Token ──
+  devTokenHeaderText: {
+    flex: 1,
+  },
+  devTokenSub: {
+    fontSize: 11,
+    color: C.softGray,
+    marginTop: 2,
+  },
+  devTokenValue: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: C.charcoal,
+    backgroundColor: C.offWhite,
+    borderWidth: 1,
+    borderColor: C.mist,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: Platform.select({ ios: 'Courier', android: 'monospace', default: 'monospace' }),
   },
 
   passwordField: {

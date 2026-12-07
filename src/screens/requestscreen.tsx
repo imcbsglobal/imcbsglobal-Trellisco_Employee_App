@@ -144,7 +144,8 @@ const api = {
   submitRegularize: async (payload: {
     date: string;
     correction_type: string;
-    check_in_time: string;
+    check_in_time?: string;
+    check_out_time?: string;
     reason: string;
   }) => {
     const url = `${BASE_URL}/attendance/regularization-requests/`;
@@ -1410,6 +1411,8 @@ const RegularizeForm = ({ onSubmit }: { onSubmit: () => void }) => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [correctionTypes, setCorrectionTypes] = useState<string[]>(CORRECTION_TYPES);
   const [checkInTime, setCheckInTime] = useState('');
+  const [checkOutTime, setCheckOutTime] = useState('');
+  const [timeMode, setTimeMode]     = useState<'in' | 'out'>('in');
   const [reason, setReason]         = useState('');
   const [submitted, setSubmitted]   = useState(false);
   const [loading, setLoading]       = useState(false);
@@ -1429,17 +1432,29 @@ const RegularizeForm = ({ onSubmit }: { onSubmit: () => void }) => {
   const handleSubmit = async () => {
     if (!date)                       { setError('Please select a date.'); return; }
     if (correctionIdx < 0)           { setError('Please select what needs correction.'); return; }
-    if (!checkInTime.trim())         { setError('Please enter your check-in time.'); return; }
+    const selectedTime = timeMode === 'in' ? checkInTime : checkOutTime;
+    if (!selectedTime.trim()) {
+      setError(timeMode === 'in' ? 'Please enter your check-in time.' : 'Please enter your check-out time.');
+      return;
+    }
     if (!reason.trim())              { setError('Please enter a reason.'); return; }
     setError(null);
     setLoading(true);
     try {
-      await api.submitRegularize({
+      const payload: {
+        date: string;
+        correction_type: string;
+        check_in_time?: string;
+        check_out_time?: string;
+        reason: string;
+      } = {
         date: formatDate(date),
         correction_type: correctionTypes[correctionIdx],
-        check_in_time: checkInTime.trim(),
         reason: reason.trim(),
-      });
+      };
+      if (timeMode === 'in') payload.check_in_time = checkInTime.trim();
+      else payload.check_out_time = checkOutTime.trim();
+      await api.submitRegularize(payload);
       setSubmitted(true);
       Notifications.scheduleNotificationAsync({
         content: {
@@ -1495,8 +1510,29 @@ const RegularizeForm = ({ onSubmit }: { onSubmit: () => void }) => {
         </TouchableOpacity>
       </FormField>
 
-      <FormField label="CHECK-IN TIME">
-        <TimePickerField value={checkInTime} onChange={setCheckInTime} />
+      <FormField label="WHICH TIME TO CORRECT">
+        <View style={styles.toggleRow}>
+          <TouchableOpacity
+            style={[styles.toggleBtn, timeMode === 'in' && styles.toggleBtnActive]}
+            onPress={() => setTimeMode('in')}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.toggleText, timeMode === 'in' && styles.toggleTextActive]}>Check In</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.toggleBtn, timeMode === 'out' && styles.toggleBtnActive]}
+            onPress={() => setTimeMode('out')}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.toggleText, timeMode === 'out' && styles.toggleTextActive]}>Check Out</Text>
+          </TouchableOpacity>
+        </View>
+      </FormField>
+
+      <FormField label={timeMode === 'in' ? 'CHECK-IN TIME' : 'CHECK-OUT TIME'}>
+        {timeMode === 'in'
+          ? <TimePickerField value={checkInTime} onChange={setCheckInTime} />
+          : <TimePickerField value={checkOutTime} onChange={setCheckOutTime} />}
       </FormField>
 
       <FormField label="REASON">
@@ -2597,7 +2633,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   errorText: {
-    color: C.midGray,
+    color: C.red,
     fontSize: 12,
     fontWeight: '600',
     marginBottom: 12,
