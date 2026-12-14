@@ -87,6 +87,48 @@ export const License = {
 
   getActiveIndex(): number { return _activeIndex; },
 
+  async checkDeviceRemoved(): Promise<'ok' | 'removed' | 'error'> {
+    if (!_activated || !_licenseKey || this.isDemoLicense()) return 'ok';
+    try {
+      const deviceName = _deviceName || (await this.initDeviceName());
+      const deviceId = _deviceId || (await this.initDeviceId());
+      const res = await fetch(BASE_API_URL, { method: 'GET', headers: { 'Content-Type': 'application/json' } });
+      const data = await res.json().catch(() => null);
+      const customers = data?.customers ?? [];
+      const match = customers.find((c: any) => c.license_key === _licenseKey && (!_clientId || c.client_id === _clientId));
+      if (!match) return 'error';
+      const devices: any[] = Array.isArray(match.registered_devices) ? match.registered_devices : [];
+      const found = devices.some((d: any) => {
+        const nameMatch = typeof d?.device_name === 'string' && d.device_name.trim().toLowerCase() === deviceName.trim().toLowerCase();
+        const idMatch = typeof d?.device_id === 'string' && deviceId && d.device_id === deviceId;
+        return nameMatch || idMatch;
+      });
+      return found ? 'ok' : 'removed';
+    } catch {
+      return 'error';
+    }
+  },
+
+  async removeActiveLicenseLocal(): Promise<void> {
+    if (_activeIndex < 0 || _activeIndex >= _licenses.length) {
+      _clientId = null; _licenseKey = null; _activated = false; _activeIndex = -1; _licenses = [];
+      await SecureStore.deleteItemAsync(LICENSES_STORAGE_KEY);
+      return;
+    }
+    _licenses.splice(_activeIndex, 1);
+    if (_licenses.length === 0) {
+      _clientId = null; _licenseKey = null; _activated = false; _activeIndex = -1;
+      await SecureStore.deleteItemAsync(LICENSES_STORAGE_KEY);
+    } else {
+      const newIdx = Math.min(_activeIndex, _licenses.length - 1);
+      _activeIndex = newIdx;
+      const entry = _licenses[newIdx];
+      _clientId = entry.clientId; _licenseKey = entry.licenseKey; _deviceId = entry.deviceId;
+      _activated = true;
+      await SecureStore.setItemAsync(LICENSES_STORAGE_KEY, JSON.stringify({ licenses: _licenses, activeIndex: _activeIndex }));
+    }
+  },
+
   setActiveLicense(index: number): void {
     if (index < 0 || index >= _licenses.length) return;
     const entry = _licenses[index];

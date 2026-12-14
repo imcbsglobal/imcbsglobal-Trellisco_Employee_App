@@ -13,6 +13,7 @@ import { checkForUpdate, UpdateResult } from './src/utils/updateChecker';
 import OfflineBanner from './src/components/OfflineBanner';
 import UpdateModal from './src/components/UpdateModal';
 import BrandLoader from './src/components/BrandLoader';
+import LicenseDeviceGuard from './src/components/LicenseDeviceGuard';
 
 type Route = 'LicenseActivation' | 'Login' | 'Home' | 'LicensesList';
 
@@ -68,6 +69,7 @@ export default function App() {
   return (
     <View style={{ flex: 1 }}>
       <NavigationContainer>
+        <LicenseDeviceGuard />
         <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName={initialRoute}>
           <Stack.Screen name="LicenseActivation" component={LicenseActivationScreen} />
           <Stack.Screen name="Login" component={LoginScreen} />

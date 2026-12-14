@@ -89,6 +89,7 @@ type TodayAttendance = {
   outTime: string | null;
   hasCheckedIn: boolean;
   hasCheckedOut: boolean;
+  totalBreakMinutes?: number | null;
 };
 
 type TodayShiftAssignment = {
@@ -155,6 +156,34 @@ const fetchTodayShiftAssignments = async (employeeEmail: string | null): Promise
   }
 };
 
+const parseBreakMinutes = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number') return isNaN(value) ? null : Math.max(0, value);
+  const raw = String(value).trim();
+  if (!raw) return null;
+  const n = Number(raw.replace(/[^0-9.]/g, ''));
+  return isNaN(n) ? null : Math.max(0, n);
+};
+
+const breakMinutesFromRecord = (rec: any): number | null => {
+  const direct = parseBreakMinutes(rec?.total_break_minutes ?? rec?.break_minutes ?? rec?.total_breaks_minutes);
+  if (direct !== null) return direct;
+  const records = Array.isArray(rec?.break_records) ? rec.break_records : null;
+  if (!records) return null;
+  let total = 0;
+  let saw = false;
+  for (const b of records) {
+    const dur = parseBreakMinutes(b?.duration_minutes ?? b?.duration ?? b?.total_minutes);
+    if (dur !== null) { total += dur; saw = true; continue; }
+    if (b?.break_start && b?.break_end) {
+      const s = new Date(b.break_start).getTime();
+      const e = new Date(b.break_end).getTime();
+      if (!isNaN(s) && !isNaN(e) && e > s) { total += (e - s) / 60000; saw = true; }
+    }
+  }
+  return saw ? Math.round(total) : null;
+};
+
 const fetchAttendanceByDate = async (year: number, month: number, day: number, ownUsername: string | null): Promise<TodayAttendance | null> => {
   try {
     const rec = await fetchAttendanceForDate(year, month, day, ownUsername);
@@ -165,6 +194,7 @@ const fetchAttendanceByDate = async (year: number, month: number, day: number, o
       outTime: hasOut ? (rec.check_out_time_formatted ?? rec.check_out_formatted ?? formatTimeFromISO(rec.check_out_time) ?? formatTimeFromISO(rec.check_out) ?? null) : null,
       hasCheckedIn: rec.has_checked_in === true || rec.status === 'present' || rec.is_present === true || !!rec.check_in_time_formatted || !!rec.check_in_time,
       hasCheckedOut: hasOut,
+      totalBreakMinutes: breakMinutesFromRecord(rec),
     };
   } catch { return null; }
 };
@@ -688,6 +718,7 @@ const HomeScreen = () => {
   const [punchedIn, setPunchedIn] = useState(false);
   const [punchInTime, setPunchInTime] = useState<string | null>(null);
   const [punchOutTime, setPunchOutTime] = useState<string | null>(null);
+  const [selectedDayBreakMinutes, setSelectedDayBreakMinutes] = useState<number>(0);
   const [punchLoading, setPunchLoading] = useState(false);
   const [showPunchSuccess, setShowPunchSuccess] = useState(false);
   const [punchSuccessMsg, setPunchSuccessMsg] = useState('');
@@ -905,6 +936,7 @@ const HomeScreen = () => {
       currentMonth === new Date().getMonth() &&
       currentYear === new Date().getFullYear();
     if (isToday) {
+      setSelectedDayBreakMinutes(0);
       fetchTodayAttendance(ownUsernameRef.current).then((data) => {
         if (data) {
           setPunchInTime(data.inTime);
@@ -913,15 +945,18 @@ const HomeScreen = () => {
         }
       });
     } else {
+      setSelectedDayBreakMinutes(0);
       fetchAttendanceByDate(currentYear, currentMonth, selectedDate, ownUsernameRef.current).then((data) => {
         if (data) {
           setPunchInTime(data.inTime);
           setPunchOutTime(data.outTime);
           setPunchedIn(data.hasCheckedIn && !data.hasCheckedOut);
+          setSelectedDayBreakMinutes(data.totalBreakMinutes ?? 0);
         } else {
           setPunchInTime(null);
           setPunchOutTime(null);
           setPunchedIn(false);
+          setSelectedDayBreakMinutes(0);
         }
       });
     }
@@ -1277,7 +1312,7 @@ const HomeScreen = () => {
     currentMonth === new Date().getMonth() &&
     currentYear === new Date().getFullYear();
   const isDateLocked = !isViewingToday;
-  const breakMinutes = isViewingToday ? calcTotalBreakMinutes(breaksToday) : 0;
+  const breakMinutes = isViewingToday ? calcTotalBreakMinutes(breaksToday) : selectedDayBreakMinutes;
   const totalHoursDisplay = calcHours(punchInTime, punchOutTime, breakMinutes);
 
   const NAV_ITEMS = [
