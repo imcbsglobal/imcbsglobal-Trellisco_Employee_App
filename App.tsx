@@ -14,6 +14,7 @@ import OfflineBanner from './src/components/OfflineBanner';
 import UpdateModal from './src/components/UpdateModal';
 import BrandLoader from './src/components/BrandLoader';
 import LicenseDeviceGuard from './src/components/LicenseDeviceGuard';
+import { syncSeasonalAppIcon } from './src/utils/seasonalAppIcon';
 
 type Route = 'LicenseActivation' | 'Login' | 'Home' | 'LicensesList';
 
@@ -32,6 +33,10 @@ export default function App() {
     requestAnimationFrame(() => {
       SplashScreen.hideAsync().catch(() => {});
     });
+  }, []);
+
+  useEffect(() => {
+    void syncSeasonalAppIcon();
   }, []);
 
   useEffect(() => {

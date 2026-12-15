@@ -27,6 +27,7 @@ export type RequestType = keyof typeof REQUEST_ENDPOINTS;
 export interface NormalisedRequest {
   id: number | string;
   type: RequestType;
+  durationType: string | null;
   subtype: string;
   status: string;
   from: string;
@@ -83,6 +84,7 @@ const normalise = (items: any[], type: RequestType): NormalisedRequest[] =>
     return {
       id:         item?.id ?? `${type[0]}${i + 1}`,
       type,
+      durationType: type === 'Leave' ? item?.duration_type ?? null : null,
       subtype:    readSubtype(item, type),
       status:     readStatus(item, type),
       from:       item?.start_date ?? item?.date ?? createdDay,

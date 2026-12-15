@@ -483,7 +483,7 @@ const ProfileScreen = () => {
           style={styles.versionLogo}
           resizeMode="contain"
         />
-              <Text style={styles.versionText}>5.1.0</Text>
+              <Text style={styles.versionText}>5.2.0</Text>
         <Text style={styles.poweredByText}>Powered by trelliscoERP</Text>
       </View>
     </Animated.ScrollView>

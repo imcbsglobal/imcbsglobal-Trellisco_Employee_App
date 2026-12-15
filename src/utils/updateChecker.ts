@@ -3,7 +3,7 @@ import Constants from 'expo-constants';
 
 const VERSION_URL = 'https://ship.imcbs.com/api/v1/trellisco/';
 
-const CURRENT_VERSION = Constants.expoConfig?.version ?? '5.1.0';
+const CURRENT_VERSION = Constants.expoConfig?.version ?? '5.2.0';
 
 interface PlatformConfig {
   latest_version: string;

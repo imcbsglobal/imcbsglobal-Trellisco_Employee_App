@@ -407,6 +407,12 @@ const typeStyle = (_type: string) => {
   return { color: C.blue, bg: C.blueBg };
 };
 
+const requestTypeLabel = (request: NormalisedRequest): string =>
+  request.type === 'Leave' &&
+  request.durationType?.toLowerCase().replace(/[\s_-]/g, '') === 'halfday'
+    ? 'HALFDAY'
+    : request.type.toUpperCase();
+
 // ── Reusable form field ───────────────────────────────────────
 const FormField = ({
   label, children,
@@ -548,7 +554,7 @@ const RequestDetailModal = ({
             <View style={styles.detailHeader}>
               <View>
                 <View style={[styles.typePill, { backgroundColor: t.bg }]}>
-                  <Text style={[styles.typePillText, { color: t.color }]}>{item.type.toUpperCase()}</Text>
+                  <Text style={[styles.typePillText, { color: t.color }]}>{requestTypeLabel(item)}</Text>
                 </View>
                 <Text style={styles.detailSubtype}>{item.subtype}</Text>
               </View>
@@ -1707,7 +1713,7 @@ const AllRequestsList = ({ requests, setRequests }: { requests: NormalisedReques
                   <View style={styles.reqTop}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <View style={[styles.typePill, { backgroundColor: t.bg }]}>
-                        <Text style={[styles.typePillText, { color: t.color }]}>{req.type.toUpperCase()}</Text>
+                        <Text style={[styles.typePillText, { color: t.color }]}>{requestTypeLabel(req)}</Text>
                       </View>
                     </View>
                     <View style={[styles.statusPill, { backgroundColor: s.bg }]}>
