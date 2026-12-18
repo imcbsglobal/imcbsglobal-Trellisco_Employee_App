@@ -7,7 +7,7 @@ public class SeasonalIconModule: Module {
 
     AsyncFunction("setIconAsync") { (requestedIconName: String?) async throws -> Bool in
       try await Self.applyIcon(requestedIconName)
-    }.runOnQueue(.main)
+    }
   }
 
   @MainActor

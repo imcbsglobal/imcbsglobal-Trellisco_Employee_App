@@ -203,7 +203,7 @@ const withSeasonalIcons = (config) => {
 
       if (seasonalIcons.length > 0) {
         buildSettings.ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES =
-          seasonalIcons.map((icon) => icon.name).join(' ');
+          JSON.stringify(seasonalIcons.map((icon) => icon.name).join(' '));
       } else {
         delete buildSettings.ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES;
       }
