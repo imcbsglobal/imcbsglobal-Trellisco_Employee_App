@@ -11,6 +11,7 @@ import { Auth } from '../utils/auth';
 import { License, LicenseEntry } from '../utils/license';
 import QRScannerModal, { QRScanResult } from '../components/QRScannerModal';
 import { playReactionSound } from '../utils/sounds';
+import { reconcileLocationTracking } from '../services/locationTracking/locationTrackingService';
 
 const STORAGE_KEY_CLIENT_ID = '@hrms_client_id';
 
@@ -185,6 +186,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
           username: data?.username ?? '',
           role: data?.role ?? '',
         });
+        void reconcileLocationTracking();
       }
       navigation?.reset({ index: 0, routes: [{ name: 'Home' }] });
     } catch (err: any) {
@@ -436,7 +438,7 @@ const LoginScreen = ({ navigation }: { navigation?: any }) => {
             <Text style={styles.footerText}>
               © 2026 TrellisCo. All rights reserved.
             </Text>
-            <Text style={styles.footerText}>v5.2.0</Text>
+            <Text style={styles.footerText}>v5.3.0</Text>
           </View>
         </View>
 

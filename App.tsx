@@ -15,6 +15,15 @@ import UpdateModal from './src/components/UpdateModal';
 import BrandLoader from './src/components/BrandLoader';
 import LicenseDeviceGuard from './src/components/LicenseDeviceGuard';
 import { syncSeasonalAppIcon } from './src/utils/seasonalAppIcon';
+import LocationTrackingConsentModal from './src/components/LocationTrackingConsentModal';
+import {
+  initializeLocationTracking,
+  openLocationSettings,
+  reconcileLocationTracking,
+  requestLocationConsent,
+  setLocationConsentPrompt,
+} from './src/services/locationTracking/locationTrackingService';
+import { LocationTrackingConsent } from './src/services/locationTracking/locationTrackingTypes';
 
 type Route = 'LicenseActivation' | 'Login' | 'Home' | 'LicensesList';
 
@@ -25,6 +34,9 @@ export default function App() {
   const [initialRoute, setInitialRoute] = useState<Route>('LicenseActivation');
   const [showUpdate, setShowUpdate]     = useState(false);
   const [updateData, setUpdateData]     = useState<UpdateResult | null>(null);
+  const [trackingConsent, setTrackingConsent] = useState<LocationTrackingConsent | null>(null);
+  const [trackingConsentVisible, setTrackingConsentVisible] = useState(false);
+  const [trackingConsentError, setTrackingConsentError] = useState<string | null>(null);
   const splashHiddenRef = useRef(false);
 
   const hideSplash = useCallback(() => {
@@ -40,6 +52,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setLocationConsentPrompt((consent) => {
+      setTrackingConsent(consent);
+      setTrackingConsentVisible(true);
+    });
+    initializeLocationTracking();
+    return () => setLocationConsentPrompt(null);
+  }, []);
+
+  useEffect(() => {
     const fallbackTimer = setTimeout(hideSplash, 10000);
 
     Promise.all([
@@ -49,6 +70,9 @@ export default function App() {
       let route: Route = 'LicenseActivation';
       if (License.isActivated()) {
         route = Auth.isLoggedIn() ? 'Home' : 'Login';
+      }
+      if (Auth.isLoggedIn()) {
+        void reconcileLocationTracking();
       }
       setInitialRoute(route);
       setReady(true);
@@ -83,6 +107,25 @@ export default function App() {
         </Stack.Navigator>
       </NavigationContainer>
       <OfflineBanner />
+      <LocationTrackingConsentModal
+        visible={trackingConsentVisible}
+        errorMessage={trackingConsentError}
+        onCancel={() => setTrackingConsentVisible(false)}
+        onAllow={async () => {
+          if (!trackingConsent) return;
+          setTrackingConsentError(null);
+          const result = await requestLocationConsent(trackingConsent);
+          setTrackingConsentVisible(false);
+          if (result === 'denied') {
+            openLocationSettings();
+          } else if (result === 'failed') {
+            setTrackingConsentError('Consent could not be confirmed by the server. Tracking was not started.');
+            setTrackingConsentVisible(true);
+          } else {
+            await reconcileLocationTracking();
+          }
+        }}
+      />
       {updateData && (
         <UpdateModal
           visible={showUpdate}

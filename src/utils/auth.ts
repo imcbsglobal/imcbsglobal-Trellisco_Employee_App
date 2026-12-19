@@ -15,12 +15,21 @@ let _user: { username: string; role: string } | null = null;
 
 // Prevent multiple simultaneous refresh calls
 let _refreshPromise: Promise<boolean> | null = null;
+type LogoutListener = () => void;
+type AccountChangeListener = (previousAccount: string | null, nextAccount: string | null) => void;
+const _logoutListeners: LogoutListener[] = [];
+const _accountChangeListeners: AccountChangeListener[] = [];
 
 export const Auth = {
   setTokens(access: string, refresh: string, user: { username: string; role: string }) {
+    const previousAccount = _user?.username?.trim().toLowerCase() ?? null;
+    const nextAccount = user.username?.trim().toLowerCase() || null;
     _accessToken  = access;
     _refreshToken = refresh;
     _user         = user;
+    if (previousAccount !== nextAccount) {
+      _accountChangeListeners.forEach((listener) => listener(previousAccount, nextAccount));
+    }
     SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify({ access, refresh, user }))
       .then(() => console.log('[Auth] Session saved ✓'))
       .catch((e) => console.log('[Auth] Save failed:', e));
@@ -100,16 +109,33 @@ export const Auth = {
   },
 
   clear() {
+    const account = _user?.username?.trim().toLowerCase() ?? null;
     _accessToken  = null;
     _refreshToken = null;
     _user         = null;
     _refreshPromise = null;
+    _logoutListeners.forEach((listener) => listener());
+    _accountChangeListeners.forEach((listener) => listener(account, null));
     SecureStore.deleteItemAsync(STORAGE_KEY)
       .then(() => console.log('[Auth] Session cleared ✓'))
       .catch((e) => console.log('[Auth] Clear failed:', e));
   },
 
   isLoggedIn(): boolean { return !!_accessToken; },
+  onLogout(listener: LogoutListener): () => void {
+    _logoutListeners.push(listener);
+    return () => {
+      const index = _logoutListeners.indexOf(listener);
+      if (index >= 0) _logoutListeners.splice(index, 1);
+    };
+  },
+  onAccountChange(listener: AccountChangeListener): () => void {
+    _accountChangeListeners.push(listener);
+    return () => {
+      const index = _accountChangeListeners.indexOf(listener);
+      if (index >= 0) _accountChangeListeners.splice(index, 1);
+    };
+  },
 };
 
 // ── fetchWithAuth ─────────────────────────────────────────────

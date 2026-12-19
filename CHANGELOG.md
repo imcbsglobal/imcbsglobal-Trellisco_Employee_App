@@ -4,6 +4,11 @@ All notable changes to **TrellisCo (TaskHRMSPro)**.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versions are semver; app version is maintained in `package.json` / `app.json`.
 
+## [5.3.0] — 2026-12
+
+### Changed
+- Bumped app version to 5.3.0 with increased build numbers (Android versionCode 25, iOS buildNumber 25).
+
 ## [5.2.0] — 2026-12
 
 ### Changed

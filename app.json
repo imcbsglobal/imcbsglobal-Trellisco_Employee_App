@@ -2,7 +2,7 @@
   "expo": {
     "name": "TrellisCo",
     "slug": "TaskHRMSPro",
-    "version": "5.2.0",
+    "version": "5.3.0",
     "orientation": "portrait",
     "icon": "./app_icon/android/playstore-icon.png",
     "userInterfaceStyle": "light",
@@ -29,11 +29,11 @@
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.trellisco.app",
-      "buildNumber": "24"
+      "buildNumber": "25"
     },
     "android": {
       "package": "com.trellisco.app",
-      "versionCode": 24,
+      "versionCode": 25,
       "adaptiveIcon": {
         "foregroundImage": "./app_icon/android/mipmap-xxxhdpi/ic_launcher_foreground.png",
         "backgroundColor": "#ffffff"
@@ -48,6 +48,17 @@
       "expo-secure-store",
       "@react-native-community/datetimepicker",
       "expo-notifications",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "TrellisCo uses your location for eligible employees' work attendance and location-tracking requirements.",
+          "locationAlwaysPermission": "TrellisCo needs background location access to track eligible employees while the app is minimized or the screen is locked.",
+          "locationWhenInUsePermission": "TrellisCo uses your location for employee attendance and eligibility-based location tracking.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "isIosBackgroundLocationEnabled": true
+        }
+      ],
       "./plugins/withFirebaseInit",
       "./plugins/withSeasonalIcons",
       "expo-build-properties",

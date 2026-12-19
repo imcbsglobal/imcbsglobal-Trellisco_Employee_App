@@ -23,6 +23,12 @@ import { useNavigation } from '@react-navigation/native';
 import Skeleton from '../components/Skeleton';
 import ErrorState from '../components/ErrorState';
 import LogoutConfirmModal from '../components/LogoutConfirmModal';
+import { fetchLocationTrackingConsent } from '../services/locationTracking/locationTrackingApi';
+import {
+  hasRequiredLocationPermissions,
+  reconcileLocationTracking,
+} from '../services/locationTracking/locationTrackingService';
+import { LocationTrackingConsent } from '../services/locationTracking/locationTrackingTypes';
 
 
 const C = {
@@ -42,6 +48,11 @@ interface ProfileData {
   role: string;
   profile_image: string | null;
   work_location: string;
+}
+
+interface LocationTrackingDetails {
+  consent: LocationTrackingConsent;
+  permissionsGranted: boolean;
 }
 
 const FAQ_ITEMS: { q: string; a: string }[] = [
@@ -152,6 +163,13 @@ const TrashIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
   </Svg>
 );
 
+const LocationIcon = ({ color, size = 16 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
+    <Circle cx="12" cy="10" r="2.5" stroke={color} strokeWidth="1.8" />
+  </Svg>
+);
+
 const ProfileScreen = () => {
   const navigation = useNavigation<any>();
   const fadeAnim  = useRef(new Animated.Value(0)).current;
@@ -178,6 +196,8 @@ const ProfileScreen = () => {
   const [devTokenLoading, setDevTokenLoading] = useState(false);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [locationTrackingDetails, setLocationTrackingDetails] = useState<LocationTrackingDetails | null>(null);
+  const [openLocationTracking, setOpenLocationTracking] = useState(false);
   const [showRemoveLicenseModal, setShowRemoveLicenseModal] = useState(false);
 
   const handleSavePassword = async () => {
@@ -276,6 +296,28 @@ const ProfileScreen = () => {
           : null,
         work_location: json.work_location,
       });
+
+      if (!Auth.isDemoUser()) {
+        await reconcileLocationTracking();
+        const trackingConsent = await fetchLocationTrackingConsent();
+        if (
+          trackingConsent &&
+          trackingConsent.feature_enabled === true &&
+          trackingConsent.is_marketing_employee === true &&
+          trackingConsent.out_of_office === true &&
+          trackingConsent.active_attendance === true
+        ) {
+          const permissionsGranted = await hasRequiredLocationPermissions();
+          setLocationTrackingDetails({
+            consent: trackingConsent,
+            permissionsGranted,
+          });
+        } else {
+          setLocationTrackingDetails(null);
+        }
+      } else {
+        setLocationTrackingDetails(null);
+      }
       setError(null);
     } catch (err: any) {
       setError(err.message ?? 'Failed to load profile');
@@ -419,6 +461,71 @@ const ProfileScreen = () => {
         </TouchableOpacity>
       </View>
 
+      {locationTrackingDetails && (
+        <>
+          <Text style={styles.sectionLabel}>Location Tracking</Text>
+          <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.menuRow}
+              onPress={() => setOpenLocationTracking((open) => !open)}
+              activeOpacity={0.6}
+            >
+              <View style={styles.menuLeft}>
+                <View style={styles.menuIcon}>
+                  <LocationIcon color={C.blue} size={18} />
+                </View>
+                <View style={styles.menuText}>
+                  <Text style={styles.menuLabel}>
+                    {locationTrackingDetails.consent.consented
+                      ? locationTrackingDetails.permissionsGranted
+                        ? 'Tracking Active'
+                        : 'Tracking Inactive'
+                      : 'Consent Needed'}
+                  </Text>
+                  <Text style={styles.menuSub}>
+                    {locationTrackingDetails.consent.consented
+                      ? locationTrackingDetails.permissionsGranted
+                        ? `Updates approximately every ${locationTrackingDetails.consent.interval_minutes} minutes`
+                        : 'Location permission is missing'
+                      : 'No location is collected until you consent'}
+                  </Text>
+                </View>
+              </View>
+              <ChevronIcon
+                color={openLocationTracking ? C.blue : C.softGray}
+                open={openLocationTracking}
+              />
+            </TouchableOpacity>
+            {openLocationTracking && (
+              <>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Employee Consent</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.consent.consented ? 'Granted' : 'Not granted'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Location Permission</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.permissionsGranted ? 'Foreground and background granted' : 'Foreground or background missing'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              </>
+            )}
+          </View>
+        </>
+      )}
+
       {/* ── FAQ ── */}
       <Text style={styles.sectionLabel}>Help & Support</Text>
       <View style={styles.card}>
@@ -483,7 +590,7 @@ const ProfileScreen = () => {
           style={styles.versionLogo}
           resizeMode="contain"
         />
-              <Text style={styles.versionText}>5.2.0</Text>
+              <Text style={styles.versionText}>5.3.0</Text>
         <Text style={styles.poweredByText}>Powered by trelliscoERP</Text>
       </View>
     </Animated.ScrollView>
@@ -791,6 +898,16 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: C.softGray,
     marginTop: 2,
+  },
+  detailLabel: {
+    fontSize: 12,
+    color: C.midGray,
+  },
+  detailValue: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: C.charcoal,
+    marginTop: 3,
   },
 
   // ── FAQ ──
