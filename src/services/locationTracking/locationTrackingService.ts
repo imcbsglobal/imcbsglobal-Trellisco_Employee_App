@@ -5,6 +5,10 @@ import NetInfo from '@react-native-community/netinfo';
 import { Auth } from '../../utils/auth';
 import {
   clearLocationQueue,
+  getCachedLocationTrackingConsent,
+  getLocationTrackingDebug,
+  getQueuedLocationPoints,
+  updateLocationTrackingDebug,
 } from './locationTrackingStorage';
 import {
   fetchLocationTrackingConsent,
@@ -12,7 +16,7 @@ import {
   patchLocationTrackingConsent,
 } from './locationTrackingApi';
 import { BACKGROUND_LOCATION_TASK } from './backgroundLocationTask';
-import { LocationTrackingConsent } from './locationTrackingTypes';
+import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
 
 let initialized = false;
 let consentPrompt: ((consent: LocationTrackingConsent) => void) | null = null;
@@ -27,71 +31,158 @@ function isEligible(consent: LocationTrackingConsent): boolean {
     consent.active_attendance === true;
 }
 
-export async function hasRequiredLocationPermissions(): Promise<boolean> {
+async function getPermissionSnapshot() {
   const foreground = await Location.getForegroundPermissionsAsync();
-  if (foreground.status !== 'granted') return false;
   const background = await Location.getBackgroundPermissionsAsync();
-  return background.status === 'granted';
+  return { foreground, background, granted: foreground.status === 'granted' && background.status === 'granted' };
 }
 
-export async function stopLocationTracking(): Promise<void> {
+export async function hasRequiredLocationPermissions(): Promise<boolean> {
+  return (await getPermissionSnapshot()).granted;
+}
+
+export async function getLocationTrackingStatus(): Promise<LocationTrackingDebugState> {
+  const account = Auth.getUser()?.username?.trim() || null;
+  const permissions = await getPermissionSnapshot();
+  const taskRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK).catch(() => false);
+  const queueSize = await getQueueSizeSafe(account);
+  return updateLocationTrackingDebug(account, {
+    task_registered: taskRegistered,
+    task_running: taskRegistered,
+    foreground_permission: permissions.foreground.status,
+    background_permission: permissions.background.status,
+    queue_size: queueSize,
+  });
+}
+
+async function getQueueSizeSafe(account: string | null): Promise<number> {
+  try {
+    const queue = await getQueuedLocationPoints();
+    return account ? queue.filter((p) => p.account === account).length : queue.length;
+  } catch {
+    return (await getLocationTrackingDebug(account)).queue_size;
+  }
+}
+
+export async function stopLocationTracking(reason = 'stopped'): Promise<void> {
+  const account = Auth.getUser()?.username?.trim() || null;
   try {
     const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
     if (registered) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
-  } catch {}
+    await updateLocationTrackingDebug(account, {
+      task_registered: false,
+      task_running: false,
+      last_stop_at: new Date().toISOString(),
+      last_stop_reason: reason,
+      queue_size: await getQueueSizeSafe(account),
+    });
+  } catch (e: any) {
+    await updateLocationTrackingDebug(account, {
+      task_registered: false,
+      task_running: false,
+      last_stop_at: new Date().toISOString(),
+      last_stop_reason: reason,
+      last_error: e?.message || String(e),
+    });
+  }
 }
 
 export async function logoutLocationTracking(): Promise<void> {
   const account = Auth.getUser()?.username?.trim();
   permissionPromptAttemptedAccount = null;
-  await stopLocationTracking();
+  await stopLocationTracking('logout');
   await clearLocationQueue(account);
 }
 
 export async function startLocationTracking(intervalMinutes: number): Promise<boolean> {
-  if (!await hasRequiredLocationPermissions()) return false;
-  if (!Auth.isLoggedIn() || !Auth.getUser()?.username) return false;
-
-  const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
-  if (registered) await stopLocationTracking();
-
-  await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
-    accuracy: Location.Accuracy.Balanced,
-    timeInterval: Math.max(1, intervalMinutes) * 60 * 1000,
-    distanceInterval: 100,
-    deferredUpdatesInterval: Math.max(1, intervalMinutes) * 60 * 1000,
-    showsBackgroundLocationIndicator: true,
-    pausesUpdatesAutomatically: false,
-    foregroundService: Platform.OS === 'android' ? {
-      notificationTitle: 'TrellisCo location activity',
-      notificationBody: 'Location tracking is active while this employee qualifies for the feature.',
-    } : undefined,
+  const account = Auth.getUser()?.username?.trim() || null;
+  const permissions = await getPermissionSnapshot();
+  await updateLocationTrackingDebug(account, {
+    foreground_permission: permissions.foreground.status,
+    background_permission: permissions.background.status,
   });
-  return true;
+  if (!permissions.granted) {
+    await updateLocationTrackingDebug(account, { last_start_result: 'skipped: missing permissions' });
+    return false;
+  }
+  if (!Auth.isLoggedIn() || !Auth.getUser()?.username) {
+    await updateLocationTrackingDebug(account, { last_start_result: 'skipped: not logged in' });
+    return false;
+  }
+
+  try {
+    const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
+    if (registered) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
+
+    await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
+      accuracy: Location.Accuracy.Balanced,
+      timeInterval: Math.max(1, intervalMinutes) * 60 * 1000,
+      distanceInterval: 0,
+      deferredUpdatesInterval: 0,
+      showsBackgroundLocationIndicator: true,
+      pausesUpdatesAutomatically: false,
+      activityType: Location.ActivityType.Other,
+      foregroundService: Platform.OS === 'android' ? {
+        notificationTitle: 'TrellisCo location activity',
+        notificationBody: 'Location tracking is active while this employee qualifies for the feature.',
+      } : undefined,
+    });
+
+    await updateLocationTrackingDebug(account, {
+      task_registered: true,
+      task_running: true,
+      last_start_at: new Date().toISOString(),
+      last_start_result: `started (${Math.max(1, intervalMinutes)} min interval)`,
+      last_error: null,
+      queue_size: await getQueueSizeSafe(account),
+    });
+    return true;
+  } catch (e: any) {
+    await updateLocationTrackingDebug(account, {
+      task_registered: await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK).catch(() => false),
+      task_running: false,
+      last_start_at: new Date().toISOString(),
+      last_start_result: 'failed to start',
+      last_error: e?.message || String(e),
+      queue_size: await getQueueSizeSafe(account),
+    });
+    return false;
+  }
 }
 
 export async function reconcileLocationTracking(
   onConsentRequired?: (consent: LocationTrackingConsent) => void,
 ): Promise<LocationTrackingConsent | null> {
+  const account = Auth.getUser()?.username?.trim() || null;
   if (!Auth.isLoggedIn() || Auth.isDemoUser()) {
     await logoutLocationTracking();
+    await updateLocationTrackingDebug(account, { last_reconcile_at: new Date().toISOString(), last_reconcile_result: 'skipped: not logged in/demo' });
     return null;
   }
-  const account = Auth.getUser()?.username?.trim();
   if (!account) return null;
 
   const consent = await fetchLocationTrackingConsent();
+  const permissions = await getPermissionSnapshot();
+  await updateLocationTrackingDebug(account, {
+    consent: consent ?? undefined,
+    foreground_permission: permissions.foreground.status,
+    background_permission: permissions.background.status,
+    last_reconcile_at: new Date().toISOString(),
+  });
+
   if (!consent || !isEligible(consent)) {
-    await stopLocationTracking();
+    await stopLocationTracking('not eligible');
+    await updateLocationTrackingDebug(account, { last_reconcile_result: 'stopped: not eligible' });
     return consent;
   }
 
   if (consent.consented) {
-    if (await hasRequiredLocationPermissions()) {
+    if (permissions.granted) {
       permissionPromptAttemptedAccount = account;
-      await startLocationTracking(consent.interval_minutes);
+      const started = await startLocationTracking(consent.interval_minutes);
+      await updateLocationTrackingDebug(account, { last_reconcile_result: started ? 'eligible and started' : 'eligible but start failed' });
     } else {
-      await stopLocationTracking();
+      await stopLocationTracking('missing permissions');
       if (permissionPromptAttemptedAccount !== account) {
         permissionPromptAttemptedAccount = account;
         const foreground = await Location.requestForegroundPermissionsAsync();
@@ -102,11 +193,13 @@ export async function reconcileLocationTracking(
           }
         }
       }
+      await updateLocationTrackingDebug(account, { last_reconcile_result: 'eligible but missing permissions' });
     }
     return consent;
   }
 
-  await stopLocationTracking();
+  await stopLocationTracking('consent required');
+  await updateLocationTrackingDebug(account, { last_reconcile_result: 'eligible but consent required' });
   if (onConsentRequired) onConsentRequired(consent);
   return consent;
 }
@@ -135,6 +228,11 @@ export function setLocationConsentPrompt(
   consentPrompt = handler;
 }
 
+export async function flushLocationTrackingNow(): Promise<LocationTrackingDebugState> {
+  await flushQueuedLocationPoints();
+  return getLocationTrackingStatus();
+}
+
 export function initializeLocationTracking(): void {
   if (initialized) return;
   initialized = true;
@@ -161,7 +259,7 @@ export function initializeLocationTracking(): void {
   Auth.onAccountChange((previousAccount, nextAccount) => {
     void (async () => {
       permissionPromptAttemptedAccount = null;
-      await stopLocationTracking();
+      await stopLocationTracking('account changed');
       if (previousAccount) await clearLocationQueue(previousAccount);
       if (nextAccount) {
         await reconcileLocationTracking((consent) => consentPrompt?.(consent));

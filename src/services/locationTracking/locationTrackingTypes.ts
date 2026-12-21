@@ -17,3 +17,32 @@ export interface QueuedLocationPoint {
   retry_count: number;
   next_retry_at: string;
 }
+
+export interface LocationTrackingDebugState {
+  account: string | null;
+  updated_at: string | null;
+  task_registered: boolean;
+  task_running: boolean;
+  foreground_permission: string | null;
+  background_permission: string | null;
+  consent: LocationTrackingConsent | null;
+  consent_source: 'live' | 'cache' | 'none';
+  last_consent_checked_at: string | null;
+  last_reconcile_at: string | null;
+  last_reconcile_result: string | null;
+  last_start_at: string | null;
+  last_start_result: string | null;
+  last_stop_at: string | null;
+  last_stop_reason: string | null;
+  last_capture_at: string | null;
+  last_capture_latitude: number | null;
+  last_capture_longitude: number | null;
+  last_capture_accuracy_meters: number | null;
+  last_enqueue_at: string | null;
+  last_flush_at: string | null;
+  last_flush_result: string | null;
+  last_sent_at: string | null;
+  last_sent_count: number;
+  queue_size: number;
+  last_error: string | null;
+}

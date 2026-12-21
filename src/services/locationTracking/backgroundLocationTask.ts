@@ -1,35 +1,73 @@
 import * as TaskManager from 'expo-task-manager';
 import { Auth } from '../../utils/auth';
-import { enqueueLocationPoint } from './locationTrackingStorage';
+import { enqueueLocationPoint, getCachedLocationTrackingConsent, getQueuedLocationPoints, updateLocationTrackingDebug } from './locationTrackingStorage';
 import { fetchLocationTrackingConsent, flushQueuedLocationPoints } from './locationTrackingApi';
+import { LocationTrackingConsent } from './locationTrackingTypes';
 
 export const BACKGROUND_LOCATION_TASK = 'trellisco-background-location';
 
-TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
-  if (error || !data) return;
+function isEligible(consent: LocationTrackingConsent | null): consent is LocationTrackingConsent {
+  return !!consent &&
+    consent.feature_enabled === true &&
+    consent.is_marketing_employee === true &&
+    consent.out_of_office === true &&
+    consent.active_attendance === true &&
+    consent.consented === true;
+}
 
+TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   await Auth.restore();
-  const account = Auth.getUser()?.username?.trim();
+  const account = Auth.getUser()?.username?.trim() || null;
+
+  if (error) {
+    await updateLocationTrackingDebug(account, {
+      last_error: `Background task error: ${error.message || String(error)}`,
+      task_running: false,
+    });
+    return;
+  }
+  if (!data) return;
   if (!account) return;
-  const consent = await fetchLocationTrackingConsent();
-  if (!consent ||
-      consent.feature_enabled !== true ||
-      consent.is_marketing_employee !== true ||
-      consent.out_of_office !== true ||
-      consent.active_attendance !== true ||
-      consent.consented !== true) {
+
+  const liveConsent = await fetchLocationTrackingConsent();
+  const consent = isEligible(liveConsent) ? liveConsent : await getCachedLocationTrackingConsent(account);
+  const source = isEligible(liveConsent) ? 'live' : (isEligible(consent) ? 'cache' : 'none');
+  if (!isEligible(consent)) {
+    await updateLocationTrackingDebug(account, {
+      consent: liveConsent ?? consent,
+      consent_source: source,
+      last_error: liveConsent ? 'Background capture skipped: consent not eligible' : 'Background capture skipped: consent unavailable',
+      task_running: true,
+    });
     return;
   }
 
   const locations = (data as { locations?: Array<{ coords: any; timestamp?: number }> }).locations ?? [];
+  let lastCapturedAt: string | null = null;
   for (const location of locations) {
+    const capturedAt = new Date(location.timestamp ?? Date.now()).toISOString();
+    lastCapturedAt = capturedAt;
     await enqueueLocationPoint({
       account,
       latitude: location.coords.latitude,
       longitude: location.coords.longitude,
       accuracy_meters: Number(location.coords.accuracy ?? 0),
-      captured_at: new Date(location.timestamp ?? Date.now()).toISOString(),
+      captured_at: capturedAt,
     });
   }
+
+  const last = locations[locations.length - 1];
+  await updateLocationTrackingDebug(account, {
+    task_running: true,
+    consent,
+    consent_source: source,
+    last_capture_at: lastCapturedAt,
+    last_capture_latitude: last?.coords?.latitude ?? null,
+    last_capture_longitude: last?.coords?.longitude ?? null,
+    last_capture_accuracy_meters: last ? Number(last.coords?.accuracy ?? 0) : null,
+    queue_size: await (async () => (await getQueuedLocationPoints()).filter((p) => p.account === account).length)(),
+    last_error: null,
+  });
+
   await flushQueuedLocationPoints();
 });

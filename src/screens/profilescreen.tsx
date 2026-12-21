@@ -25,10 +25,12 @@ import ErrorState from '../components/ErrorState';
 import LogoutConfirmModal from '../components/LogoutConfirmModal';
 import { fetchLocationTrackingConsent } from '../services/locationTracking/locationTrackingApi';
 import {
+  flushLocationTrackingNow,
+  getLocationTrackingStatus,
   hasRequiredLocationPermissions,
   reconcileLocationTracking,
 } from '../services/locationTracking/locationTrackingService';
-import { LocationTrackingConsent } from '../services/locationTracking/locationTrackingTypes';
+import { LocationTrackingConsent, LocationTrackingDebugState } from '../services/locationTracking/locationTrackingTypes';
 
 
 const C = {
@@ -53,6 +55,7 @@ interface ProfileData {
 interface LocationTrackingDetails {
   consent: LocationTrackingConsent;
   permissionsGranted: boolean;
+  debug: LocationTrackingDebugState | null;
 }
 
 const FAQ_ITEMS: { q: string; a: string }[] = [
@@ -198,6 +201,7 @@ const ProfileScreen = () => {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [locationTrackingDetails, setLocationTrackingDetails] = useState<LocationTrackingDetails | null>(null);
   const [openLocationTracking, setOpenLocationTracking] = useState(false);
+  const [locationActionLoading, setLocationActionLoading] = useState(false);
   const [showRemoveLicenseModal, setShowRemoveLicenseModal] = useState(false);
 
   const handleSavePassword = async () => {
@@ -308,9 +312,11 @@ const ProfileScreen = () => {
           trackingConsent.active_attendance === true
         ) {
           const permissionsGranted = await hasRequiredLocationPermissions();
+          const debug = await getLocationTrackingStatus();
           setLocationTrackingDetails({
             consent: trackingConsent,
             permissionsGranted,
+            debug,
           });
         } else {
           setLocationTrackingDetails(null);
@@ -331,6 +337,28 @@ const ProfileScreen = () => {
     await fetchProfile();
     setRefreshing(false);
   }, [fetchProfile]);
+
+  const refreshLocationTracking = useCallback(async () => {
+    if (locationActionLoading) return;
+    setLocationActionLoading(true);
+    try {
+      await reconcileLocationTracking();
+      await fetchProfile();
+    } finally {
+      setLocationActionLoading(false);
+    }
+  }, [fetchProfile, locationActionLoading]);
+
+  const sendLocationNow = useCallback(async () => {
+    if (locationActionLoading) return;
+    setLocationActionLoading(true);
+    try {
+      await flushLocationTrackingNow();
+      await fetchProfile();
+    } finally {
+      setLocationActionLoading(false);
+    }
+  }, [fetchProfile, locationActionLoading]);
 
   const toggleDevToken = useCallback(async () => {
     if (openDevToken) {
@@ -366,7 +394,34 @@ const ProfileScreen = () => {
       ]).start();
     }
   }, [loading]);
-
+  const formatDebugText = (value?: string | null) => {
+    if (!value) return null;
+    const raw = value.trim();
+    const jsonStart = raw.indexOf('{');
+    const jsonEnd = raw.lastIndexOf('}');
+    const maybeJson = jsonStart >= 0 && jsonEnd > jsonStart ? raw.slice(jsonStart, jsonEnd + 1) : raw;
+    try {
+      const parsed = JSON.parse(maybeJson);
+      if (typeof parsed === 'string') return parsed;
+      if (parsed && typeof parsed === 'object') {
+        const parts: string[] = [];
+        for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+          const label = key.replace(/_/g, ' ');
+          if (Array.isArray(val)) {
+            const msgs = val.filter((v) => typeof v === 'string').join(', ');
+            if (msgs) parts.push(`${label}: ${msgs}`);
+          } else if (typeof val === 'string' && val.trim()) {
+            parts.push(`${label}: ${val}`);
+          }
+        }
+        if (parts.length > 0) {
+          const prefix = jsonStart > 0 ? raw.slice(0, jsonStart).trim() : '';
+          return prefix ? `${prefix} ${parts.join('. ')}` : parts.join('. ');
+        }
+      }
+    } catch {}
+    return raw;
+  };
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -519,6 +574,85 @@ const ProfileScreen = () => {
                       </Text>
                     </View>
                   </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Tracking Task</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.debug?.task_registered ? 'Registered/running' : 'Not registered'} ({Math.max(1, locationTrackingDetails.consent.interval_minutes)} min interval)
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Last Location Captured</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.debug?.last_capture_at
+                          ? `${new Date(locationTrackingDetails.debug.last_capture_at).toLocaleString()}${locationTrackingDetails.debug.last_capture_latitude != null ? ` (${locationTrackingDetails.debug.last_capture_latitude.toFixed(5)}, ${locationTrackingDetails.debug.last_capture_longitude?.toFixed(5)})` : ''}`
+                          : 'No capture yet'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Last Sent / Queue</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.debug?.last_sent_at ? new Date(locationTrackingDetails.debug.last_sent_at).toLocaleString() : 'Not sent yet'} · pending {locationTrackingDetails.debug?.queue_size ?? 0}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Last Upload Result</Text>
+                      <Text style={styles.detailValue}>
+                        {formatDebugText(locationTrackingDetails.debug?.last_flush_result) || 'No upload attempt yet'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Last Consent Check</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.debug?.last_consent_checked_at ? `${new Date(locationTrackingDetails.debug.last_consent_checked_at).toLocaleString()} (${locationTrackingDetails.debug.consent_source})` : 'Not checked yet'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                {!!locationTrackingDetails.debug?.last_error && (
+                  <>
+                    <View style={styles.hairline} />
+                    <View style={styles.menuRow}>
+                      <View style={styles.menuLeft}>
+                        <View style={styles.menuText}>
+                          <Text style={styles.detailLabel}>Last Error</Text>
+                          <Text style={[styles.detailValue, { color: '#DC2626' }]}>{formatDebugText(locationTrackingDetails.debug.last_error) || locationTrackingDetails.debug.last_error}</Text>
+                        </View>
+                      </View>
+                    </View>
+                  </>
+                )}
+                <View style={styles.hairline} />
+                <View style={styles.locationActions}>
+                  <TouchableOpacity style={[styles.locationActionBtn, locationActionLoading && { opacity: 0.6 }]} onPress={refreshLocationTracking} disabled={locationActionLoading} activeOpacity={0.7}>
+                    <Text style={styles.locationActionText}>{locationActionLoading ? 'Please wait...' : 'Refresh Status'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.locationActionBtn, styles.locationActionBtnPrimary, locationActionLoading && { opacity: 0.6 }]} onPress={sendLocationNow} disabled={locationActionLoading} activeOpacity={0.7}>
+                    <Text style={[styles.locationActionText, styles.locationActionTextPrimary]}>Send Now</Text>
+                  </TouchableOpacity>
                 </View>
               </>
             )}
@@ -996,6 +1130,32 @@ const styles = StyleSheet.create({
   eyeBtn: {
     paddingHorizontal: 12,
     paddingVertical: 8,
+  },  locationActions: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  locationActionBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: C.mist,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: C.white,
+  },
+  locationActionBtnPrimary: {
+    backgroundColor: C.blueBg,
+    borderColor: '#BFDBFE',
+  },
+  locationActionText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: C.charcoal,
+  },
+  locationActionTextPrimary: {
+    color: C.blue,
   },
 
   // ── Password Modal ──
