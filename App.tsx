@@ -56,7 +56,6 @@ export default function App() {
       setTrackingConsent(consent);
       setTrackingConsentVisible(true);
     });
-    initializeLocationTracking();
     return () => setLocationConsentPrompt(null);
   }, []);
 
@@ -71,9 +70,7 @@ export default function App() {
       if (License.isActivated()) {
         route = Auth.isLoggedIn() ? 'Home' : 'Login';
       }
-      if (Auth.isLoggedIn()) {
-        void reconcileLocationTracking();
-      }
+      initializeLocationTracking();
       setInitialRoute(route);
       setReady(true);
       hideSplash();

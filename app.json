@@ -59,8 +59,9 @@
           "isIosBackgroundLocationEnabled": true
         }
       ],
-      "./plugins/withFirebaseInit",
-      "./plugins/withSeasonalIcons",
+    "./plugins/withFirebaseInit",
+    "./plugins/withLocationTrackingBoot",
+    "./plugins/withSeasonalIcons",
       "expo-build-properties",
       "expo-font",
       ["expo-camera", { "cameraPermission": "TrellisCo uses the camera to scan QR codes for quick sign-in." }]

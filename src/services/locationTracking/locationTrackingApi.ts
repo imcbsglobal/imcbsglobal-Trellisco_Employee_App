@@ -9,6 +9,8 @@ import {
 } from './locationTrackingStorage';
 import { LocationTrackingConsent, QueuedLocationPoint } from './locationTrackingTypes';
 
+let flushPromise: Promise<void> | null = null;
+
 function isEligible(consent: LocationTrackingConsent | null): consent is LocationTrackingConsent {
   return !!consent &&
     consent.feature_enabled === true &&
@@ -103,7 +105,20 @@ export async function resolveTrackingConsentForUpload(): Promise<{ consent: Loca
   return { consent: cached, source: cached ? 'cache' : 'none' };
 }
 
-export async function flushQueuedLocationPoints(): Promise<void> {
+export function flushQueuedLocationPoints(): Promise<void> {
+  if (flushPromise) return flushPromise;
+
+  flushPromise = (async () => {
+    try {
+      await flushQueuedLocationPointsInternal();
+    } finally {
+      flushPromise = null;
+    }
+  })();
+  return flushPromise;
+}
+
+async function flushQueuedLocationPointsInternal(): Promise<void> {
   const account = Auth.getUser()?.username?.trim();
   if (!account) return;
   const { consent, source } = await resolveTrackingConsentForUpload();
@@ -129,10 +144,6 @@ export async function flushQueuedLocationPoints(): Promise<void> {
       continue;
     }
 
-    if (point.retry_count >= 10) {
-      continue;
-    }
-
     const payload = {
       latitude: toMaxDigits(point.latitude, 8),
       longitude: toMaxDigits(point.longitude, 8),
@@ -152,7 +163,7 @@ export async function flushQueuedLocationPoints(): Promise<void> {
       }
       sentCount += 1;
     } catch (e: any) {
-      const backoffSeconds = [30, 60, 120][point.retry_count] ?? 120;
+      const backoffSeconds = [30, 60, 120, 300, 900, 1800, 3600, 7200, 21600][point.retry_count] ?? 43200;
       lastError = e?.message || 'Location upload failed';
       remaining.push({
         ...point,

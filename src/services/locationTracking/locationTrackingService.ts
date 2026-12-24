@@ -11,9 +11,9 @@ import {
   updateLocationTrackingDebug,
 } from './locationTrackingStorage';
 import {
-  fetchLocationTrackingConsent,
   flushQueuedLocationPoints,
   patchLocationTrackingConsent,
+  resolveTrackingConsentForUpload,
 } from './locationTrackingApi';
 import { BACKGROUND_LOCATION_TASK } from './backgroundLocationTask';
 import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
@@ -22,6 +22,8 @@ let initialized = false;
 let consentPrompt: ((consent: LocationTrackingConsent) => void) | null = null;
 let appStateSubscription: { remove: () => void } | null = null;
 let netInfoSubscription: (() => void) | null = null;
+let maintenanceTimer: ReturnType<typeof setInterval> | null = null;
+let reconcilePromise: Promise<LocationTrackingConsent | null> | null = null;
 let permissionPromptAttemptedAccount: string | null = null;
 
 function isEligible(consent: LocationTrackingConsent): boolean {
@@ -125,6 +127,7 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
       foregroundService: Platform.OS === 'android' ? {
         notificationTitle: 'TrellisCo location activity',
         notificationBody: 'Location tracking is active while this employee qualifies for the feature.',
+        killServiceOnDestroy: false,
       } : undefined,
     });
 
@@ -150,8 +153,25 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
   }
 }
 
-export async function reconcileLocationTracking(
+export function reconcileLocationTracking(
   onConsentRequired?: (consent: LocationTrackingConsent) => void,
+  options: { allowPermissionPrompt?: boolean } = {},
+): Promise<LocationTrackingConsent | null> {
+  if (reconcilePromise) return reconcilePromise;
+
+  reconcilePromise = (async () => {
+    try {
+      return await reconcileLocationTrackingInternal(onConsentRequired, options);
+    } finally {
+      reconcilePromise = null;
+    }
+  })();
+  return reconcilePromise;
+}
+
+async function reconcileLocationTrackingInternal(
+  onConsentRequired?: (consent: LocationTrackingConsent) => void,
+  options: { allowPermissionPrompt?: boolean } = {},
 ): Promise<LocationTrackingConsent | null> {
   const account = Auth.getUser()?.username?.trim() || null;
   if (!Auth.isLoggedIn() || Auth.isDemoUser()) {
@@ -161,18 +181,20 @@ export async function reconcileLocationTracking(
   }
   if (!account) return null;
 
-  const consent = await fetchLocationTrackingConsent();
+  const { consent, source } = await resolveTrackingConsentForUpload();
   const permissions = await getPermissionSnapshot();
   await updateLocationTrackingDebug(account, {
     consent: consent ?? undefined,
+    consent_source: source,
     foreground_permission: permissions.foreground.status,
     background_permission: permissions.background.status,
+    last_consent_checked_at: new Date().toISOString(),
     last_reconcile_at: new Date().toISOString(),
   });
 
   if (!consent || !isEligible(consent)) {
-    await stopLocationTracking('not eligible');
-    await updateLocationTrackingDebug(account, { last_reconcile_result: 'stopped: not eligible' });
+    await stopLocationTracking(`not eligible (${source})`);
+    await updateLocationTrackingDebug(account, { last_reconcile_result: `stopped: not eligible (${source})` });
     return consent;
   }
 
@@ -180,10 +202,10 @@ export async function reconcileLocationTracking(
     if (permissions.granted) {
       permissionPromptAttemptedAccount = account;
       const started = await startLocationTracking(consent.interval_minutes);
-      await updateLocationTrackingDebug(account, { last_reconcile_result: started ? 'eligible and started' : 'eligible but start failed' });
+      await updateLocationTrackingDebug(account, { last_reconcile_result: started ? `eligible and started (${source})` : `eligible but start failed (${source})` });
     } else {
       await stopLocationTracking('missing permissions');
-      if (permissionPromptAttemptedAccount !== account) {
+      if (options.allowPermissionPrompt !== false && permissionPromptAttemptedAccount !== account) {
         permissionPromptAttemptedAccount = account;
         const foreground = await Location.requestForegroundPermissionsAsync();
         if (foreground.status === 'granted') {
@@ -193,7 +215,7 @@ export async function reconcileLocationTracking(
           }
         }
       }
-      await updateLocationTrackingDebug(account, { last_reconcile_result: 'eligible but missing permissions' });
+      await updateLocationTrackingDebug(account, { last_reconcile_result: options.allowPermissionPrompt === false ? 'eligible but missing permissions (silent)' : 'eligible but missing permissions' });
     }
     return consent;
   }
@@ -251,6 +273,11 @@ export function initializeLocationTracking(): void {
   netInfoSubscription = NetInfo.addEventListener((state) => {
     if (state.isConnected) void flushQueuedLocationPoints();
   });
+
+  maintenanceTimer = setInterval(() => {
+    void flushQueuedLocationPoints();
+    void reconcileLocationTracking((consent) => consentPrompt?.(consent), { allowPermissionPrompt: false });
+  }, 2 * 60 * 1000);
 
   Auth.onLogout(() => {
     void logoutLocationTracking();

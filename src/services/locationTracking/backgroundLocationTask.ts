@@ -24,6 +24,7 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       last_error: `Background task error: ${error.message || String(error)}`,
       task_running: false,
     });
+    await flushQueuedLocationPoints();
     return;
   }
   if (!data) return;
