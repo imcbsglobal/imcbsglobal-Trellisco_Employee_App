@@ -1,4 +1,5 @@
 import { fetchWithAuth } from './auth';
+import { createBackgroundSafeFetch } from './backgroundSafeFetch';
 
 const BASE_URL = 'https://trellisco.in/api';
 
@@ -12,13 +13,15 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   timeout?: number;
   signal?: AbortSignal;
+  /** Set for requests that must also complete while the app is in the background. */
+  backgroundSafe?: boolean;
 }
 
 async function request<T>(
   endpoint: string,
   options: RequestOptions = {},
 ): Promise<ApiResponse<T>> {
-  const { body, timeout = 15000, ...fetchOptions } = options;
+  const { body, timeout = 15000, backgroundSafe = false, ...fetchOptions } = options;
   const url = `${BASE_URL}${endpoint}`;
 
   const controller = new AbortController();
@@ -38,7 +41,7 @@ async function request<T>(
       },
       body: body ? JSON.stringify(body) : undefined,
       signal: combinedSignal,
-    });
+    }, backgroundSafe ? createBackgroundSafeFetch(timeout) : undefined);
 
     clearTimeout(timeoutId);
 
@@ -65,7 +68,8 @@ async function request<T>(
     return { data: parsed, error: null, status: res.status };
   } catch (err: unknown) {
     clearTimeout(timeoutId);
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    // DOMException is not a global in React Native, so compare by name.
+    if ((err as { name?: string } | null)?.name === 'AbortError') {
       return { data: null, error: 'Request timed out', status: 0 };
     }
     const message =

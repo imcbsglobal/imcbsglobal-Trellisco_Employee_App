@@ -3,9 +3,13 @@
 // Session persists across app restarts, cleared only on logout.
 
 import * as SecureStore from 'expo-secure-store';
+import { createBackgroundSafeFetch, FetchFunction } from './backgroundSafeFetch';
 
 const STORAGE_KEY  = 'auth_session';
 const REFRESH_URL  = 'https://trellisco.in/api/token/refresh/';
+
+// Background location uploads can wait on this refresh, so it must not depend on JS timers.
+const refreshFetch = createBackgroundSafeFetch(15000);
 
 const DEMO_USER = { username: 'demo@trellisco.app', role: 'Tester' };
 
@@ -65,7 +69,7 @@ export const Auth = {
           return false;
         }
         console.log('[Auth] Refreshing access token...');
-        const res = await fetch(REFRESH_URL, {
+        const res = await refreshFetch(REFRESH_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refresh: _refreshToken }),
@@ -144,6 +148,7 @@ export const Auth = {
 export async function fetchWithAuth(
   url: string,
   options: RequestInit = {},
+  request: FetchFunction = fetch,
 ): Promise<Response | null> {
   const makeHeaders = () => ({
     'Content-Type': 'application/json',
@@ -153,7 +158,7 @@ export async function fetchWithAuth(
   });
 
   // First attempt
-  let res = await fetch(url, { ...options, headers: makeHeaders() });
+  let res = await request(url, { ...options, headers: makeHeaders() });
 
   // On 401 try to refresh once and retry
   if (res.status === 401) {
@@ -163,7 +168,7 @@ export async function fetchWithAuth(
       console.log('[fetchWithAuth] Refresh failed — session expired.');
       return null; // caller should navigate to Login
     }
-    res = await fetch(url, { ...options, headers: makeHeaders() });
+    res = await request(url, { ...options, headers: makeHeaders() });
   }
 
   return res;

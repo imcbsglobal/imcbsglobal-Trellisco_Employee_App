@@ -31,6 +31,8 @@ let netInfoSubscription: (() => void) | null = null;
 let maintenanceTimer: ReturnType<typeof setInterval> | null = null;
 let reconcilePromise: Promise<LocationTrackingConsent | null> | null = null;
 let permissionPromptAttemptedAccount: string | null = null;
+// Interval the native task was last started with in this app process.
+let runningIntervalMinutes: number | null = null;
 
 function isEligible(consent: LocationTrackingConsent): boolean {
   return consent.feature_enabled === true &&
@@ -74,6 +76,7 @@ async function getQueueSizeSafe(account: string | null): Promise<number> {
 
 export async function stopLocationTracking(reason = 'stopped'): Promise<void> {
   const account = Auth.getUser()?.username?.trim() || null;
+  runningIntervalMinutes = null;
   try {
     const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
     if (registered) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
@@ -120,17 +123,23 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
     return false;
   }
 
+  const interval = Math.max(1, intervalMinutes);
+  const alreadyRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK).catch(() => false);
+
+  // Already tracking with this interval: restarting would only reset the location timer.
+  if (alreadyRegistered && runningIntervalMinutes === interval) return true;
+
   try {
     await requestLocationTrackingNotificationPermission();
     await ensureLocationTrackingNotification().catch((error: unknown) => {
       console.warn('[LocationTracking] Unable to set up status notification:', error);
     });
-    const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
-    if (registered) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
 
+    // Starting a registered task updates it in place. Do not stop it first: if the app
+    // is minimized in between, the start is refused and tracking stays off.
     await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
       accuracy: Location.Accuracy.Balanced,
-      timeInterval: Math.max(1, intervalMinutes) * 60 * 1000,
+      timeInterval: interval * 60 * 1000,
       distanceInterval: 0,
       deferredUpdatesInterval: 0,
       showsBackgroundLocationIndicator: true,
@@ -142,21 +151,23 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
         killServiceOnDestroy: false,
       } : undefined,
     });
+    runningIntervalMinutes = interval;
 
     await updateLocationTrackingDebug(account, {
       task_registered: true,
       task_running: true,
       last_start_at: new Date().toISOString(),
-      last_start_result: `started (${Math.max(1, intervalMinutes)} min interval)`,
+      last_start_result: `started (${interval} min interval)`,
       last_error: null,
       queue_size: await getQueueSizeSafe(account),
     });
     if (account) await updateLocationTrackingNotification(account);
     return true;
   } catch (e: any) {
+    const stillRegistered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK).catch(() => false);
     await updateLocationTrackingDebug(account, {
-      task_registered: await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK).catch(() => false),
-      task_running: false,
+      task_registered: stillRegistered,
+      task_running: stillRegistered,
       last_start_at: new Date().toISOString(),
       last_start_result: 'failed to start',
       last_error: e?.message || String(e),
@@ -282,6 +293,8 @@ export function initializeLocationTracking(): void {
 
   appStateSubscription = AppState.addEventListener('change', (state) => {
     if (state === 'active') {
+      // Refresh the native service on each app open in case the phone stopped it.
+      runningIntervalMinutes = null;
       void reconcileLocationTracking((consent) => consentPrompt?.(consent));
       void flushQueuedLocationPoints();
     }
