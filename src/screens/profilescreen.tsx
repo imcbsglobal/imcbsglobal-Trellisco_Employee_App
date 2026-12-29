@@ -422,6 +422,22 @@ const ProfileScreen = () => {
     } catch {}
     return raw;
   };
+  const formatPostDiagnostics = (
+    attemptAt?: string | null,
+    result?: string | null,
+    status?: number | null,
+    errorText?: string | null,
+    nextUpdateAt?: string | null,
+  ) => {
+    if (!attemptAt && !result) return 'No POST attempt recorded';
+    return [
+      attemptAt ? new Date(attemptAt).toLocaleString() : null,
+      result,
+      status != null ? `HTTP ${status}` : null,
+      nextUpdateAt ? `next update ${new Date(nextUpdateAt).toLocaleString()}` : null,
+      errorText ? formatDebugText(errorText) : null,
+    ].filter(Boolean).join(' · ');
+  };
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -581,7 +597,20 @@ const ProfileScreen = () => {
                     <View style={styles.menuText}>
                       <Text style={styles.detailLabel}>Tracking Task</Text>
                       <Text style={styles.detailValue}>
-                        {locationTrackingDetails.debug?.task_registered ? 'Registered/running' : 'Not registered'} ({Math.max(1, locationTrackingDetails.consent.interval_minutes)} min interval)
+                        {locationTrackingDetails.debug?.task_registered ? 'Registered' : 'Not registered'} ({Math.max(1, locationTrackingDetails.consent.interval_minutes)} min interval)
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Last Background Task Invocation</Text>
+                      <Text style={styles.detailValue}>
+                        {locationTrackingDetails.debug?.last_background_task_invocation_at
+                          ? new Date(locationTrackingDetails.debug.last_background_task_invocation_at).toLocaleString()
+                          : 'No task invocation recorded'}
                       </Text>
                     </View>
                   </View>
@@ -617,6 +646,40 @@ const ProfileScreen = () => {
                       <Text style={styles.detailLabel}>Last Upload Result</Text>
                       <Text style={styles.detailValue}>
                         {formatDebugText(locationTrackingDetails.debug?.last_flush_result) || 'No upload attempt yet'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Background POST</Text>
+                      <Text style={styles.detailValue}>
+                        {formatPostDiagnostics(
+                          locationTrackingDetails.debug?.last_background_post_attempt_at,
+                          locationTrackingDetails.debug?.last_background_post_result,
+                          locationTrackingDetails.debug?.last_background_post_status,
+                          locationTrackingDetails.debug?.last_background_post_error,
+                          locationTrackingDetails.debug?.last_background_next_update_at,
+                        )}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+                <View style={styles.hairline} />
+                <View style={styles.menuRow}>
+                  <View style={styles.menuLeft}>
+                    <View style={styles.menuText}>
+                      <Text style={styles.detailLabel}>Foreground / Resume POST</Text>
+                      <Text style={styles.detailValue}>
+                        {formatPostDiagnostics(
+                          locationTrackingDetails.debug?.last_foreground_post_attempt_at,
+                          locationTrackingDetails.debug?.last_foreground_post_result,
+                          locationTrackingDetails.debug?.last_foreground_post_status,
+                          locationTrackingDetails.debug?.last_foreground_post_error,
+                          locationTrackingDetails.debug?.last_foreground_next_update_at,
+                        )}
                       </Text>
                     </View>
                   </View>

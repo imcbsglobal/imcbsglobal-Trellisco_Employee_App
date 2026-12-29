@@ -18,21 +18,25 @@ function isEligible(consent: LocationTrackingConsent | null): consent is Locatio
 TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   await Auth.restore();
   const account = Auth.getUser()?.username?.trim() || null;
+  await updateLocationTrackingDebug(account, {
+    last_background_task_invocation_at: new Date().toISOString(),
+  });
 
   if (error) {
     await updateLocationTrackingDebug(account, {
       last_error: `Background task error: ${error.message || String(error)}`,
       task_running: false,
     });
-    await flushQueuedLocationPoints();
+    await flushQueuedLocationPoints({ source: 'background' });
     return;
   }
   if (!data) return;
   if (!account) return;
 
   const liveConsent = await fetchLocationTrackingConsent();
-  const consent = isEligible(liveConsent) ? liveConsent : await getCachedLocationTrackingConsent(account);
-  const source = isEligible(liveConsent) ? 'live' : (isEligible(consent) ? 'cache' : 'none');
+  const cachedConsent = liveConsent ? null : await getCachedLocationTrackingConsent(account);
+  const consent = liveConsent ?? cachedConsent;
+  const source = liveConsent ? 'live' : (cachedConsent ? 'cache' : 'none');
   if (!isEligible(consent)) {
     await updateLocationTrackingDebug(account, {
       consent: liveConsent ?? consent,
@@ -44,31 +48,37 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
   }
 
   const locations = (data as { locations?: Array<{ coords: any; timestamp?: number }> }).locations ?? [];
-  let lastCapturedAt: string | null = null;
+  let newestLocation: (typeof locations)[number] | undefined;
   for (const location of locations) {
-    const capturedAt = new Date(location.timestamp ?? Date.now()).toISOString();
-    lastCapturedAt = capturedAt;
+    if (!newestLocation || (location.timestamp ?? 0) > (newestLocation.timestamp ?? 0)) {
+      newestLocation = location;
+    }
+  }
+  const capturedAt = newestLocation
+    ? new Date(newestLocation.timestamp ?? Date.now()).toISOString()
+    : null;
+  if (newestLocation && capturedAt) {
     await enqueueLocationPoint({
       account,
-      latitude: location.coords.latitude,
-      longitude: location.coords.longitude,
-      accuracy_meters: Number(location.coords.accuracy ?? 0),
+      latitude: newestLocation.coords.latitude,
+      longitude: newestLocation.coords.longitude,
+      accuracy_meters: Number(newestLocation.coords.accuracy ?? 0),
       captured_at: capturedAt,
     });
   }
-
-  const last = locations[locations.length - 1];
   await updateLocationTrackingDebug(account, {
     task_running: true,
     consent,
     consent_source: source,
-    last_capture_at: lastCapturedAt,
-    last_capture_latitude: last?.coords?.latitude ?? null,
-    last_capture_longitude: last?.coords?.longitude ?? null,
-    last_capture_accuracy_meters: last ? Number(last.coords?.accuracy ?? 0) : null,
+    ...(newestLocation ? {
+      last_capture_at: capturedAt,
+      last_capture_latitude: newestLocation.coords?.latitude ?? null,
+      last_capture_longitude: newestLocation.coords?.longitude ?? null,
+      last_capture_accuracy_meters: Number(newestLocation.coords?.accuracy ?? 0),
+    } : {}),
     queue_size: await (async () => (await getQueuedLocationPoints()).filter((p) => p.account === account).length)(),
     last_error: null,
   });
 
-  await flushQueuedLocationPoints();
+  await flushQueuedLocationPoints({ source: 'background', consent, consentSource: source });
 });

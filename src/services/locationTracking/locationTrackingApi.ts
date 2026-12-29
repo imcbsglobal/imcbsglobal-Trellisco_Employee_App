@@ -4,12 +4,50 @@ import {
   cacheLocationTrackingConsent,
   getCachedLocationTrackingConsent,
   getQueuedLocationPoints,
+  mutateQueuedLocationPoints,
   updateLocationTrackingDebug,
-  updateQueuedLocationPoints,
 } from './locationTrackingStorage';
-import { LocationTrackingConsent, QueuedLocationPoint } from './locationTrackingTypes';
+import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
 
 let flushPromise: Promise<void> | null = null;
+type UploadSource = 'background' | 'foreground';
+
+interface FlushOptions {
+  source?: UploadSource;
+  consent?: LocationTrackingConsent | null;
+  consentSource?: 'live' | 'cache' | 'none';
+}
+
+interface PostDiagnosticUpdate {
+  attemptAt?: string;
+  result?: string;
+  status?: number | null;
+  error?: string | null;
+  nextUpdateAt?: string | null;
+}
+
+function updatePostDiagnostics(
+  account: string,
+  source: UploadSource,
+  update: PostDiagnosticUpdate,
+): Promise<LocationTrackingDebugState> {
+  if (source === 'background') {
+    return updateLocationTrackingDebug(account, {
+      last_background_post_attempt_at: update.attemptAt,
+      last_background_post_result: update.result,
+      last_background_post_status: update.status,
+      last_background_post_error: update.error,
+      last_background_next_update_at: update.nextUpdateAt,
+    });
+  }
+  return updateLocationTrackingDebug(account, {
+    last_foreground_post_attempt_at: update.attemptAt,
+    last_foreground_post_result: update.result,
+    last_foreground_post_status: update.status,
+    last_foreground_post_error: update.error,
+    last_foreground_next_update_at: update.nextUpdateAt,
+  });
+}
 
 function isEligible(consent: LocationTrackingConsent | null): consent is LocationTrackingConsent {
   return !!consent &&
@@ -56,6 +94,47 @@ function humanizeApiError(text: string, status: number): string {
     }
   } catch {}
   return raw.replace(/\s+/g, ' ').slice(0, 160);
+}
+
+function findNextUpdateAt(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'next_update_at') return nested;
+    const found = findNextUpdateAt(nested);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function parseServerFailure(text: string, status: number): {
+  message: string;
+  rateLimited: boolean;
+  nextUpdateAt: string | null;
+  invalidNextUpdateAt: boolean;
+} {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+
+  const rawNextUpdate = findNextUpdateAt(parsed);
+  const message = humanizeApiError(text, status);
+  const messageTimestamp = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/i)?.[0];
+  const value = rawNextUpdate ?? messageTimestamp;
+  const timestamp = typeof value === 'string' ? Date.parse(value) : NaN;
+  const rateLimited = status === 429 ||
+    rawNextUpdate !== undefined ||
+    /rate.?limit|too early|too soon|too many requests|throttl|not yet|next update|next_update_at/i.test(text);
+  const invalidNextUpdateAt = rateLimited && !Number.isFinite(timestamp);
+
+  return {
+    message,
+    rateLimited,
+    nextUpdateAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
+    invalidNextUpdateAt,
+  };
 }
 
 export async function fetchLocationTrackingConsent(): Promise<LocationTrackingConsent | null> {
@@ -105,12 +184,12 @@ export async function resolveTrackingConsentForUpload(): Promise<{ consent: Loca
   return { consent: cached, source: cached ? 'cache' : 'none' };
 }
 
-export function flushQueuedLocationPoints(): Promise<void> {
+export function flushQueuedLocationPoints(options: FlushOptions = {}): Promise<void> {
   if (flushPromise) return flushPromise;
 
   flushPromise = (async () => {
     try {
-      await flushQueuedLocationPointsInternal();
+      await flushQueuedLocationPointsInternal(options);
     } finally {
       flushPromise = null;
     }
@@ -118,78 +197,172 @@ export function flushQueuedLocationPoints(): Promise<void> {
   return flushPromise;
 }
 
-async function flushQueuedLocationPointsInternal(): Promise<void> {
+async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise<void> {
+  const source = options.source ?? 'foreground';
   const account = Auth.getUser()?.username?.trim();
   if (!account) return;
-  const { consent, source } = await resolveTrackingConsentForUpload();
+  const resolved = options.consent !== undefined
+    ? { consent: options.consent, source: options.consentSource ?? 'none' }
+    : await resolveTrackingConsentForUpload();
+  const { consent } = resolved;
   if (!isEligible(consent)) {
     await updateLocationTrackingDebug(account, {
       last_flush_at: new Date().toISOString(),
-      last_flush_result: `skipped: consent not eligible (${source})`,
+      last_flush_result: `skipped: consent not eligible (${resolved.source})`,
       queue_size: (await getQueuedLocationPoints()).filter((i) => i.account === account).length,
     });
     return;
   }
 
+  const queue = await mutateQueuedLocationPoints((current) => ({
+    points: current,
+    result: current,
+  }));
+  const candidates = queue
+    .filter((point) => point.account === account)
+    .sort((a, b) => new Date(b.captured_at).getTime() - new Date(a.captured_at).getTime());
+  const point = candidates[0];
+  const queueSize = candidates.length;
+  if (!point) {
+    await updateLocationTrackingDebug(account, {
+      last_flush_at: new Date().toISOString(),
+      last_flush_result: 'sent 0, pending 0',
+      last_sent_count: 0,
+      queue_size: 0,
+      consent,
+      consent_source: resolved.source,
+    });
+    return;
+  }
+
   const now = Date.now();
-  const queue = await getQueuedLocationPoints();
-  const remaining: QueuedLocationPoint[] = [];
-  let sentCount = 0;
-  let lastError: string | null = null;
+  const nextRetryAt = new Date(point.next_retry_at).getTime();
+  if (Number.isFinite(nextRetryAt) && nextRetryAt > now) {
+    await updateLocationTrackingDebug(account, {
+      last_flush_at: new Date().toISOString(),
+      last_flush_result: `skipped: newest point eligible at ${point.next_retry_at}`,
+      last_sent_count: 0,
+      queue_size: queueSize,
+      consent,
+      consent_source: resolved.source,
+    });
+    return;
+  }
 
-  for (const point of queue) {
-    if (point.account !== account) continue;
-    if (new Date(point.next_retry_at).getTime() > now) {
-      remaining.push(point);
-      continue;
-    }
+  const attemptAt = new Date().toISOString();
+  await updatePostDiagnostics(account, source, {
+    attemptAt,
+    result: 'request in progress',
+    status: null,
+    error: null,
+    nextUpdateAt: null,
+  });
 
-    const payload = {
-      latitude: toMaxDigits(point.latitude, 8),
-      longitude: toMaxDigits(point.longitude, 8),
-      accuracy_meters: Math.round(point.accuracy_meters),
-    };
+  const payload = {
+    latitude: toMaxDigits(point.latitude, 8),
+    longitude: toMaxDigits(point.longitude, 8),
+    accuracy_meters: Math.round(point.accuracy_meters),
+  };
+  let status: number | null = null;
+  let error: string | null = null;
+  let rateLimited = false;
+  let nextUpdateAt: string | null = null;
+  let invalidNextUpdateAt = false;
 
-    try {
-      const res = await fetchWithAuth('https://trellisco.in/api/location-tracking/points/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (!res) throw new Error('Session expired');
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status}: ${humanizeApiError(text, res.status)}`);
+  try {
+    const response = await fetchWithAuth('https://trellisco.in/api/location-tracking/points/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response) {
+      error = 'Session expired';
+    } else {
+      status = response.status;
+      if (!response.ok) {
+        const failure = parseServerFailure(await response.text(), response.status);
+        error = failure.message;
+        rateLimited = failure.rateLimited;
+        nextUpdateAt = failure.nextUpdateAt;
+        invalidNextUpdateAt = failure.invalidNextUpdateAt;
       }
-      sentCount += 1;
-    } catch (e: any) {
-      const backoffSeconds = [30, 60, 120, 300, 900, 1800, 3600, 7200, 21600][point.retry_count] ?? 43200;
-      lastError = e?.message || 'Location upload failed';
-      remaining.push({
-        ...point,
-        retry_count: point.retry_count + 1,
-        next_retry_at: new Date(now + backoffSeconds * 1000).toISOString(),
-      });
+    }
+  } catch (requestError: unknown) {
+    error = requestError instanceof Error ? requestError.message : String(requestError);
+    if (status === 429) {
+      rateLimited = true;
+      invalidNextUpdateAt = true;
     }
   }
 
-  const nextQueue = [
-    ...queue.filter((item) => item.account !== account),
-    ...remaining,
-  ];
-  await updateQueuedLocationPoints(nextQueue);
+  if (!error) {
+    const sentAt = new Date().toISOString();
+    const remaining = await mutateQueuedLocationPoints((current) => ({
+      points: current.filter((item) => item.id !== point.id),
+      result: current.filter((item) => item.account === account && item.id !== point.id).length,
+    }));
+    await updatePostDiagnostics(account, source, {
+      result: `success (HTTP ${status})`,
+      status,
+      error: null,
+      nextUpdateAt: null,
+    });
+    await updateLocationTrackingDebug(account, {
+      last_flush_at: sentAt,
+      last_flush_result: `sent 1, pending ${remaining}`,
+      last_sent_at: sentAt,
+      last_sent_count: 1,
+      queue_size: remaining,
+      last_error: null,
+      consent,
+      consent_source: resolved.source,
+    });
+    return;
+  }
 
-  const queueSize = nextQueue.filter((item) => item.account === account).length;
+  const backoffSeconds = [30, 60, 120, 300, 900, 1800, 3600, 7200, 21600][point.retry_count] ?? 43200;
+  const retryAt = rateLimited && nextUpdateAt
+    ? Date.parse(nextUpdateAt)
+    : now + backoffSeconds * 1000;
+  if (rateLimited && invalidNextUpdateAt) {
+    error = `${error}; rate-limit response missing or invalid next_update_at, using bounded retry`;
+  }
+  const pending = await mutateQueuedLocationPoints((current) => {
+    const sameAccount = current.filter((item) => item.account === account);
+    const pendingPoint = sameAccount.find((item) => item.id === point.id) ??
+      sameAccount.sort((a, b) => new Date(b.captured_at).getTime() - new Date(a.captured_at).getTime())[0];
+    if (!pendingPoint) return { points: current, result: 0 };
+
+    const existingRetryAt = Date.parse(pendingPoint.next_retry_at);
+    const applicableRetryAt = Math.max(
+      Number.isFinite(existingRetryAt) ? existingRetryAt : 0,
+      retryAt,
+    );
+    const updatedPoint = {
+      ...pendingPoint,
+      retry_count: Math.max(pendingPoint.retry_count, point.retry_count) + 1,
+      next_retry_at: new Date(applicableRetryAt).toISOString(),
+    };
+    return {
+      points: current.map((item) => item.id === pendingPoint.id ? updatedPoint : item),
+      result: sameAccount.length,
+    };
+  });
+  await updatePostDiagnostics(account, source, {
+    result: rateLimited && nextUpdateAt
+      ? `rate limited; retry no earlier than ${nextUpdateAt}`
+      : `failed${status !== null ? ` (HTTP ${status})` : ''}: ${error}`,
+    status,
+    error,
+    nextUpdateAt,
+  });
   await updateLocationTrackingDebug(account, {
     last_flush_at: new Date().toISOString(),
-    last_flush_result: lastError
-      ? `sent ${sentCount}, pending ${queueSize}, error: ${lastError}`
-      : `sent ${sentCount}, pending ${queueSize}`,
-    last_sent_at: sentCount > 0 ? new Date().toISOString() : undefined,
-    last_sent_count: sentCount,
-    queue_size: queueSize,
-    last_error: lastError,
+    last_flush_result: `sent 0, pending ${pending}, error: ${error}`,
+    last_sent_count: 0,
+    queue_size: pending,
+    last_error: error,
     consent,
-    consent_source: source,
+    consent_source: resolved.source,
   });
 }

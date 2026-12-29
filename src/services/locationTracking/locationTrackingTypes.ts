@@ -39,10 +39,21 @@ export interface LocationTrackingDebugState {
   last_capture_longitude: number | null;
   last_capture_accuracy_meters: number | null;
   last_enqueue_at: string | null;
+  last_background_task_invocation_at: string | null;
   last_flush_at: string | null;
   last_flush_result: string | null;
   last_sent_at: string | null;
   last_sent_count: number;
+  last_background_post_attempt_at: string | null;
+  last_background_post_result: string | null;
+  last_background_post_status: number | null;
+  last_background_post_error: string | null;
+  last_background_next_update_at: string | null;
+  last_foreground_post_attempt_at: string | null;
+  last_foreground_post_result: string | null;
+  last_foreground_post_status: number | null;
+  last_foreground_post_error: string | null;
+  last_foreground_next_update_at: string | null;
   queue_size: number;
   last_error: string | null;
 }

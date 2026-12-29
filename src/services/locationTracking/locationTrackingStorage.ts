@@ -7,6 +7,8 @@ const CONSENT_KEY = '@trellisco_location_tracking_consent';
 const DEBUG_KEY = '@trellisco_location_tracking_debug';
 export const MAX_LOCATION_QUEUE_SIZE = 200;
 export const LOCATION_QUEUE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+let queueMutationPromise: Promise<void> = Promise.resolve();
+let debugMutationPromise: Promise<void> = Promise.resolve();
 
 function normalizeAccount(account?: string | null): string | null {
   const value = account?.trim();
@@ -35,10 +37,21 @@ function defaultDebugState(account: string | null): LocationTrackingDebugState {
     last_capture_longitude: null,
     last_capture_accuracy_meters: null,
     last_enqueue_at: null,
+    last_background_task_invocation_at: null,
     last_flush_at: null,
     last_flush_result: null,
     last_sent_at: null,
     last_sent_count: 0,
+    last_background_post_attempt_at: null,
+    last_background_post_result: null,
+    last_background_post_status: null,
+    last_background_post_error: null,
+    last_background_next_update_at: null,
+    last_foreground_post_attempt_at: null,
+    last_foreground_post_result: null,
+    last_foreground_post_status: null,
+    last_foreground_post_error: null,
+    last_foreground_next_update_at: null,
     queue_size: 0,
     last_error: null,
   };
@@ -57,11 +70,11 @@ async function writeJson(key: string, value: unknown): Promise<void> {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
 
-export async function getQueuedLocationPoints(): Promise<QueuedLocationPoint[]> {
+async function loadQueuedLocationPoints(): Promise<{ points: QueuedLocationPoint[]; changed: boolean }> {
   const parsed = await readJson<unknown[]>(QUEUE_KEY, []);
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return { points: [], changed: true };
   const cutoff = Date.now() - LOCATION_QUEUE_RETENTION_MS;
-  return parsed
+  const validPoints = parsed
     .filter((item): item is QueuedLocationPoint =>
       !!item && typeof item === 'object' &&
       typeof (item as any).account === 'string' &&
@@ -73,6 +86,33 @@ export async function getQueuedLocationPoints(): Promise<QueuedLocationPoint[]> 
       const t = new Date(item.captured_at).getTime();
       return Number.isFinite(t) && t >= cutoff;
     });
+  const newestByAccount = new Map<string, QueuedLocationPoint>();
+  for (const point of validPoints) {
+    const current = newestByAccount.get(point.account);
+    if (!current) {
+      newestByAccount.set(point.account, point);
+      continue;
+    }
+    const newest = new Date(point.captured_at).getTime() > new Date(current.captured_at).getTime() ? point : current;
+    const retryTimes = [Date.parse(current.next_retry_at), Date.parse(point.next_retry_at)].filter(Number.isFinite);
+    newestByAccount.set(point.account, {
+      ...newest,
+      retry_count: Math.max(current.retry_count, point.retry_count),
+      next_retry_at: retryTimes.length ? new Date(Math.max(...retryTimes)).toISOString() : newest.next_retry_at,
+    });
+  }
+  const points = Array.from(newestByAccount.values());
+  return { points, changed: JSON.stringify(parsed) !== JSON.stringify(points) };
+}
+
+export async function getQueuedLocationPoints(): Promise<QueuedLocationPoint[]> {
+  const operation = queueMutationPromise.then(async () => {
+    const loaded = await loadQueuedLocationPoints();
+    if (loaded.changed) await saveQueuedLocationPoints(loaded.points);
+    return loaded.points;
+  });
+  queueMutationPromise = operation.then(() => undefined, () => undefined);
+  return operation;
 }
 
 async function saveQueuedLocationPoints(points: QueuedLocationPoint[]): Promise<void> {
@@ -89,41 +129,62 @@ export async function enqueueLocationPoint(point: Omit<QueuedLocationPoint, 'id'
   const account = normalizeAccount(Auth.getUser()?.username) ?? normalizeAccount(point.account);
   if (!account || account !== point.account) return false;
 
-  const queue = await getQueuedLocationPoints();
-  const timestamp = `${point.captured_at}_${point.latitude}_${point.longitude}`;
-  if (queue.some((item) => `${item.captured_at}_${item.latitude}_${item.longitude}` === timestamp)) {
-    await updateLocationTrackingDebug(account, { queue_size: queue.filter((i) => i.account === account).length });
-    return false;
-  }
+  const enqueueResult = await mutateQueuedLocationPoints((queue) => {
+    const newest = queue.find((item) => item.account === account);
+    const capturedAt = new Date(point.captured_at).getTime();
+    const newestCapturedAt = newest ? new Date(newest.captured_at).getTime() : -Infinity;
+    if (newest && capturedAt <= newestCapturedAt) {
+      return {
+        points: queue,
+        result: { enqueued: false, queueSize: queue.filter((item) => item.account === account).length },
+      };
+    }
 
-  queue.push({
-    ...point,
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
-    retry_count: 0,
-    next_retry_at: new Date().toISOString(),
+    const retryAt = newest ? new Date(newest.next_retry_at).getTime() : Date.now();
+    const nextPoint: QueuedLocationPoint = {
+      ...point,
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+      retry_count: newest?.retry_count ?? 0,
+      next_retry_at: new Date(Math.max(Date.now(), Number.isFinite(retryAt) ? retryAt : 0)).toISOString(),
+    };
+    return {
+      points: [...queue.filter((item) => item.account !== account), nextPoint],
+      result: { enqueued: true, queueSize: 1 },
+    };
   });
-  await saveQueuedLocationPoints(queue);
   await updateLocationTrackingDebug(account, {
-    last_enqueue_at: new Date().toISOString(),
-    queue_size: queue.filter((i) => i.account === account).length,
+    last_enqueue_at: enqueueResult.enqueued ? new Date().toISOString() : undefined,
+    queue_size: enqueueResult.queueSize,
   });
-  return true;
+  return enqueueResult.enqueued;
 }
 
 export async function clearLocationQueue(account?: string): Promise<void> {
   const acct = normalizeAccount(account);
   if (!acct) {
-    await AsyncStorage.removeItem(QUEUE_KEY);
+    const operation = queueMutationPromise.then(() => AsyncStorage.removeItem(QUEUE_KEY));
+    queueMutationPromise = operation.then(() => undefined, () => undefined);
+    await operation;
     return;
   }
-  const queue = await getQueuedLocationPoints();
-  const next = queue.filter((item) => item.account !== acct);
-  await saveQueuedLocationPoints(next);
+  await mutateQueuedLocationPoints((queue) => ({
+    points: queue.filter((item) => item.account !== acct),
+    result: undefined,
+  }));
   await updateLocationTrackingDebug(acct, { queue_size: 0 });
 }
 
-export async function updateQueuedLocationPoints(points: QueuedLocationPoint[]): Promise<void> {
-  await saveQueuedLocationPoints(points);
+export async function mutateQueuedLocationPoints<T>(
+  mutate: (points: QueuedLocationPoint[]) => { points: QueuedLocationPoint[]; result: T },
+): Promise<T> {
+  const operation = queueMutationPromise.then(async () => {
+    const current = (await loadQueuedLocationPoints()).points;
+    const updated = mutate(current);
+    await saveQueuedLocationPoints(updated.points);
+    return updated.result;
+  });
+  queueMutationPromise = operation.then(() => undefined, () => undefined);
+  return operation;
 }
 
 type ConsentCache = Record<string, { consent: LocationTrackingConsent; updated_at: string }>;
@@ -154,22 +215,26 @@ export async function getLocationTrackingDebug(account?: string | null): Promise
   return existing ? { ...base, ...existing, account: acct } : base;
 }
 
-export async function updateLocationTrackingDebug(
+export function updateLocationTrackingDebug(
   account: string | null | undefined,
   patch: Partial<LocationTrackingDebugState>,
 ): Promise<LocationTrackingDebugState> {
-  const acct = normalizeAccount(account ?? Auth.getUser()?.username);
-  const cache = await readJson<DebugCache>(DEBUG_KEY, {});
-  const current = acct ? (cache[acct] ? { ...defaultDebugState(acct), ...cache[acct], account: acct } : defaultDebugState(acct)) : defaultDebugState(null);
-  const next: LocationTrackingDebugState = {
-    ...current,
-    ...patch,
-    account: acct,
-    updated_at: new Date().toISOString(),
-  };
-  if (acct) {
-    cache[acct] = next;
-    await writeJson(DEBUG_KEY, cache);
-  }
-  return next;
+  const operation = debugMutationPromise.then(async () => {
+    const acct = normalizeAccount(account ?? Auth.getUser()?.username);
+    const cache = await readJson<DebugCache>(DEBUG_KEY, {});
+    const current = acct ? (cache[acct] ? { ...defaultDebugState(acct), ...cache[acct], account: acct } : defaultDebugState(acct)) : defaultDebugState(null);
+    const next: LocationTrackingDebugState = {
+      ...current,
+      ...patch,
+      account: acct,
+      updated_at: new Date().toISOString(),
+    };
+    if (acct) {
+      cache[acct] = next;
+      await writeJson(DEBUG_KEY, cache);
+    }
+    return next;
+  });
+  debugMutationPromise = operation.then(() => undefined, () => undefined);
+  return operation;
 }
