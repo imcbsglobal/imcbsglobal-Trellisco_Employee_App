@@ -8,6 +8,7 @@ import {
   updateLocationTrackingDebug,
 } from './locationTrackingStorage';
 import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
+import { updateLocationTrackingNotification } from './locationTrackingNotification';
 
 let flushPromise: Promise<void> | null = null;
 type UploadSource = 'background' | 'foreground';
@@ -232,6 +233,7 @@ async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise
       consent,
       consent_source: resolved.source,
     });
+    await updateLocationTrackingNotification(account);
     return;
   }
 
@@ -246,6 +248,7 @@ async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise
       consent,
       consent_source: resolved.source,
     });
+    await updateLocationTrackingNotification(account);
     return;
   }
 
@@ -317,6 +320,7 @@ async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise
       consent,
       consent_source: resolved.source,
     });
+    await updateLocationTrackingNotification(account);
     return;
   }
 
@@ -365,4 +369,5 @@ async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise
     consent,
     consent_source: resolved.source,
   });
+  await updateLocationTrackingNotification(account);
 }

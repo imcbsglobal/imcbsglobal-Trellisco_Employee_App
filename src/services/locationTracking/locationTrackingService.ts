@@ -16,6 +16,12 @@ import {
   resolveTrackingConsentForUpload,
 } from './locationTrackingApi';
 import { BACKGROUND_LOCATION_TASK } from './backgroundLocationTask';
+import {
+  dismissLocationTrackingNotification,
+  ensureLocationTrackingNotification,
+  requestLocationTrackingNotificationPermission,
+  updateLocationTrackingNotification,
+} from './locationTrackingNotification';
 import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
 
 let initialized = false;
@@ -86,6 +92,8 @@ export async function stopLocationTracking(reason = 'stopped'): Promise<void> {
       last_stop_reason: reason,
       last_error: e?.message || String(e),
     });
+  } finally {
+    await dismissLocationTrackingNotification();
   }
 }
 
@@ -113,6 +121,10 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
   }
 
   try {
+    await requestLocationTrackingNotificationPermission();
+    await ensureLocationTrackingNotification().catch((error: unknown) => {
+      console.warn('[LocationTracking] Unable to set up status notification:', error);
+    });
     const registered = await TaskManager.isTaskRegisteredAsync(BACKGROUND_LOCATION_TASK);
     if (registered) await Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
 
@@ -139,6 +151,7 @@ export async function startLocationTracking(intervalMinutes: number): Promise<bo
       last_error: null,
       queue_size: await getQueueSizeSafe(account),
     });
+    if (account) await updateLocationTrackingNotification(account);
     return true;
   } catch (e: any) {
     await updateLocationTrackingDebug(account, {
@@ -258,6 +271,10 @@ export async function flushLocationTrackingNow(): Promise<LocationTrackingDebugS
 export function initializeLocationTracking(): void {
   if (initialized) return;
   initialized = true;
+
+  void ensureLocationTrackingNotification().catch((error: unknown) => {
+    console.warn('[LocationTracking] Unable to initialize status notification:', error);
+  });
 
   void reconcileLocationTracking((consent) => {
     consentPrompt?.(consent);

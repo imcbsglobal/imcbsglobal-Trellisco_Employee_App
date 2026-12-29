@@ -125,7 +125,10 @@ export async function getQueueSize(account?: string | null): Promise<number> {
   return acct ? queue.filter((item) => item.account === acct).length : queue.length;
 }
 
-export async function enqueueLocationPoint(point: Omit<QueuedLocationPoint, 'id' | 'retry_count' | 'next_retry_at'>): Promise<boolean> {
+export async function enqueueLocationPoint(
+  point: Omit<QueuedLocationPoint, 'id' | 'retry_count' | 'next_retry_at'>,
+  options: { retryImmediately?: boolean } = {},
+): Promise<boolean> {
   const account = normalizeAccount(Auth.getUser()?.username) ?? normalizeAccount(point.account);
   if (!account || account !== point.account) return false;
 
@@ -140,7 +143,9 @@ export async function enqueueLocationPoint(point: Omit<QueuedLocationPoint, 'id'
       };
     }
 
-    const retryAt = newest ? new Date(newest.next_retry_at).getTime() : Date.now();
+    const retryAt = options.retryImmediately
+      ? Date.now()
+      : (newest ? new Date(newest.next_retry_at).getTime() : Date.now());
     const nextPoint: QueuedLocationPoint = {
       ...point,
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 interface Props {
   visible: boolean;
@@ -19,6 +19,9 @@ export default function LocationTrackingConsentModal({ visible, errorMessage, on
             marketing employee with out-of-office work and active attendance. Location is used for
             the company&apos;s employee location-tracking service and may continue while the app is
             minimized or the screen is locked.
+            {Platform.OS === 'android'
+              ? ' Android also shows a tracking notification with the last capture/send status and a Send now action when notifications are allowed.'
+              : ''}
           </Text>
           {!!errorMessage && <Text style={styles.error}>{errorMessage}</Text>}
           <TouchableOpacity style={styles.allow} onPress={onAllow} activeOpacity={0.8}>
