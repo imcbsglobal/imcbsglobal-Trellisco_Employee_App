@@ -1,5 +1,6 @@
 import { api } from '../../utils/api';
 import { Auth, fetchWithAuth } from '../../utils/auth';
+import { createBackgroundSafeFetch } from '../../utils/backgroundSafeFetch';
 import {
   cacheLocationTrackingConsent,
   getCachedLocationTrackingConsent,
@@ -10,6 +11,7 @@ import {
 import { LocationTrackingConsent, LocationTrackingDebugState } from './locationTrackingTypes';
 import { updateLocationTrackingNotification } from './locationTrackingNotification';
 
+const uploadFetch = createBackgroundSafeFetch(20000);
 let flushPromise: Promise<void> | null = null;
 type UploadSource = 'background' | 'foreground';
 
@@ -140,7 +142,9 @@ function parseServerFailure(text: string, status: number): {
 
 export async function fetchLocationTrackingConsent(): Promise<LocationTrackingConsent | null> {
   const account = Auth.getUser()?.username?.trim() || null;
-  const response = await api.get<LocationTrackingConsent>('/location-tracking/consent/');
+  const response = await api.get<LocationTrackingConsent>('/location-tracking/consent/', {
+    backgroundSafe: true,
+  });
   if (response.error || !response.data) {
     await updateLocationTrackingDebug(account, {
       last_consent_checked_at: new Date().toISOString(),
@@ -161,7 +165,7 @@ export async function fetchLocationTrackingConsent(): Promise<LocationTrackingCo
 export async function patchLocationTrackingConsent(): Promise<boolean> {
   const response = await api.patch<LocationTrackingConsent>('/location-tracking/consent/', {
     consented: true,
-  });
+  }, { backgroundSafe: true });
   return !response.error && response.status >= 200 && response.status < 300;
 }
 
@@ -277,7 +281,7 @@ async function flushQueuedLocationPointsInternal(options: FlushOptions): Promise
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    });
+    }, uploadFetch);
     if (!response) {
       error = 'Session expired';
     } else {

@@ -45,6 +45,7 @@ import { fetchSettings, AttendanceSettings } from '../utils/settings';
 import { fetchCompanySettings, resolveCompanyLogo } from '../utils/companySettings';
 import { shouldShowTrellisConAnnouncement } from '../utils/updateChecker';
 import { PushNotifications } from '../utils/notifications';
+import { reconcileLocationTracking } from '../services/locationTracking/locationTrackingService';
 import { useNavigation } from '@react-navigation/native';
 import * as Notifications from 'expo-notifications';
 
@@ -1071,6 +1072,8 @@ const HomeScreen = () => {
         return;
       }
       setShowFetching(false);
+      // Start or stop live location now, before the employee minimizes the app.
+      void reconcileLocationTracking(undefined, { allowPermissionPrompt: false });
       const rec = data.attendance ?? data;
       const todayKey = new Date().toISOString().slice(0, 10);
       if (action === 'in') {
